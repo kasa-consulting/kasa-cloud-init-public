@@ -250,6 +250,13 @@ write_files:
       APT::Periodic::Unattended-Upgrade "1";
       APT::Periodic::AutocleanInterval "7";
 
+  - path: /etc/apt/apt.conf.d/99-kasa-no-auto-reboot
+    owner: root:root
+    permissions: "0644"
+    content: |
+      // No host reboots itself; a reboot is a deliberate operator act.
+      Unattended-Upgrade::Automatic-Reboot "false";
+
   - path: /etc/apt/apt.conf.d/80-cloud-init-retries
     owner: root:root
     permissions: "0644"
