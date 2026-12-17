@@ -31,6 +31,7 @@ from render import (
     Image,
     LxcTemplate,
     Profile,
+    docker_features,
     expand_template,
     load_image,
     load_lxc_template,
@@ -246,11 +247,13 @@ def validate_generated_lxc(profile: Profile, artifact: LxcArtifact) -> None:
     if re.search(r"--unprivileged\s+0\b", command):
         fail(f"{name}: container must never be created privileged")
 
-    if profile_flags(profile)["docker_features"]:
-        if granted != {"keyctl=1", "nesting=1"}:
+    expected = set(docker_features(profile))
+    if expected:
+        if granted != expected:
             fail(
-                f"{name}: a Docker profile must grant exactly keyctl=1 and "
-                f"nesting=1, found {sorted(granted) or 'nothing'}"
+                f"{name}: a Docker profile built with LXC_DOCKER_FEATURES="
+                f"{CONFIG['LXC_DOCKER_FEATURES']} must grant exactly "
+                f"{', '.join(sorted(expected))}, found {sorted(granted) or 'nothing'}"
             )
     elif profile.docker and features:
         fail(

@@ -68,6 +68,17 @@ BUILD_KEYS = {
 # LXC inputs are optional. An existing tools/.env predates them, so a missing
 # key takes the default below instead of failing the build. Unknown keys are
 # still rejected and every value is validated as strictly as a required one.
+# LXC_DOCKER_FEATURES -> the `pct --features` a Docker profile's container is created with.
+# keyctl,nesting is the original set. nesting alone: measured 2026-12-17 on hv1 (Docker 29,
+# containerd snapshotter), AppArmor denies the overlay mount without nesting and keyctl is not
+# needed (operator decision 2026-12-17: nesting=1, no keyctl). none: no features at all
+# (operator decision 2026-12-16), for a service proved to run without them.
+DOCKER_FEATURE_SETS = {
+    "keyctl,nesting": ("keyctl=1", "nesting=1"),
+    "nesting": ("nesting=1",),
+    "none": (),
+}
+
 LXC_KEY_DEFAULTS = {
     "LXC_CTID_START": "9100",
     "LXC_TEMPLATE_STORAGE": "local",
@@ -82,9 +93,8 @@ LXC_KEY_DEFAULTS = {
     "LXC_CPU": "2",
     "LXC_MEMORY": "2048",
     "LXC_SWAP": "512",
-    # What a Docker profile's container is created with: keyctl=1,nesting=1, or none at
-    # all. "none" is for a rootful daemon proved to run without them (operator decision
-    # 2026-12-16); the default keeps every container built so far unchanged.
+    # What a Docker profile's container is created with (DOCKER_FEATURE_SETS). The default
+    # keeps every container built so far unchanged.
     "LXC_DOCKER_FEATURES": "keyctl,nesting",
     "LXC_VLAN_TAG": "",
     "LXC_NAMESERVER": "",
@@ -661,9 +671,10 @@ def load_config(profiles: tuple[Profile, ...]) -> dict[str, str]:
             "VM and container IDs share one Proxmox numberspace"
         )
 
-    if values["LXC_DOCKER_FEATURES"] not in ("keyctl,nesting", "none"):
+    if values["LXC_DOCKER_FEATURES"] not in DOCKER_FEATURE_SETS:
         raise ValueError(
-            f"{CONFIG_FILE}: LXC_DOCKER_FEATURES must be keyctl,nesting or none"
+            f"{CONFIG_FILE}: LXC_DOCKER_FEATURES must be one of "
+            + ", ".join(DOCKER_FEATURE_SETS)
         )
 
     vlan_tag = values["LXC_VLAN_TAG"]
@@ -873,10 +884,18 @@ def profile_flags(profile: Profile) -> dict[str, bool]:
         # --sshkeys, and must not assert that Proxmox generated authorized keys it was
         # never given.
         "ssh_public_key": bool(CONFIG["SSH_PUBLIC_KEY_FILE"]),
-        # A Docker container created with keyctl=1,nesting=1 (LXC_DOCKER_FEATURES).
-        "docker_features": "docker" in profile.flags
-        and CONFIG["LXC_DOCKER_FEATURES"] == "keyctl,nesting",
+        # The features a Docker container is created with (LXC_DOCKER_FEATURES).
+        "docker_keyctl": "keyctl=1" in docker_features(profile),
+        "docker_nesting": "nesting=1" in docker_features(profile),
     }
+
+
+def docker_features(profile: Profile) -> tuple[str, ...]:
+    """The `pct --features` tokens `profile`'s container is created with: none for a base
+    profile, DOCKER_FEATURE_SETS[LXC_DOCKER_FEATURES] for a Docker one."""
+    if "docker" not in profile.flags:
+        return ()
+    return DOCKER_FEATURE_SETS[CONFIG["LXC_DOCKER_FEATURES"]]
 
 
 def syslog_tls_endpoint() -> str:

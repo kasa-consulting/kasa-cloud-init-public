@@ -39,10 +39,10 @@ from render import (
     TEMPLATES,
     SSH_ALLOW_USERS,
     Profile,
+    docker_features,
     load_image,
     load_release,
     lxc_template_name,
-    profile_flags,
     render,
     template_name,
 )
@@ -2052,12 +2052,14 @@ def validate_lxc_features(profile: Profile, command: str) -> None:
     if re.search(r"--unprivileged\s+0\b", command):
         report(name, "the LXC create script must never create a privileged container")
 
-    if profile_flags(profile)["docker_features"]:
-        if granted != {"keyctl=1", "nesting=1"}:
+    expected = set(docker_features(profile))
+    if expected:
+        if granted != expected:
             report(
                 name,
-                "a Docker LXC profile must grant exactly keyctl=1 and nesting=1, "
-                f"found {sorted(granted) or 'nothing'}",
+                "a Docker LXC profile built with LXC_DOCKER_FEATURES="
+                f"{CONFIG['LXC_DOCKER_FEATURES']} must grant exactly "
+                f"{', '.join(sorted(expected))}, found {sorted(granted) or 'nothing'}",
             )
     elif profile.docker and features:
         report(
