@@ -497,6 +497,12 @@ Base profiles pass **no** `--features` argument at all. Proxmox already defaults
 every feature to off, so writing `keyctl=0,nesting=0` would imply a toggle where
 there is none.
 
+A build with `LXC_DOCKER_FEATURES=none` drops both from the Docker profiles: their
+`pct create` passes no `--features` either, and the create script refuses a
+container that has `keyctl=1` or `nesting=1`. Use it only for a service proved to
+run without them; if the daemon then fails, keep its journal as the evidence for
+adding a feature back.
+
 > **`nesting` is a real widening.** Exposing `procfs` and `sysfs` gives
 > processes in the container more of a view of the host than a container without
 > it has. That is the cost of running Docker here, and it is why the two base
@@ -686,7 +692,8 @@ re-run bounces the daemon and any running application containers. It is also
 independently usable against any already-created container that matches the
 profile's assumptions
 (unprivileged Debian 13, `/mnt/appdata` mounted, an SSH key on root, and
-`keyctl=1,nesting=1` for a Docker profile).
+`keyctl=1,nesting=1` for a Docker profile unless it was built with
+`LXC_DOCKER_FEATURES=none`).
 
 It verifies its own work before exiting non-zero on any problem: services
 enabled for reboot, `/var/log` not on tmpfs, admin's key and permissions, and on

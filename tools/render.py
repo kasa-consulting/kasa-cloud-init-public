@@ -82,6 +82,10 @@ LXC_KEY_DEFAULTS = {
     "LXC_CPU": "2",
     "LXC_MEMORY": "2048",
     "LXC_SWAP": "512",
+    # What a Docker profile's container is created with: keyctl=1,nesting=1, or none at
+    # all. "none" is for a rootful daemon proved to run without them (operator decision
+    # 2026-12-16); the default keeps every container built so far unchanged.
+    "LXC_DOCKER_FEATURES": "keyctl,nesting",
     "LXC_VLAN_TAG": "",
     "LXC_NAMESERVER": "",
 }
@@ -657,6 +661,11 @@ def load_config(profiles: tuple[Profile, ...]) -> dict[str, str]:
             "VM and container IDs share one Proxmox numberspace"
         )
 
+    if values["LXC_DOCKER_FEATURES"] not in ("keyctl,nesting", "none"):
+        raise ValueError(
+            f"{CONFIG_FILE}: LXC_DOCKER_FEATURES must be keyctl,nesting or none"
+        )
+
     vlan_tag = values["LXC_VLAN_TAG"]
     if vlan_tag and not (vlan_tag.isdigit() and 1 <= int(vlan_tag) <= 4094):
         raise ValueError(
@@ -864,6 +873,9 @@ def profile_flags(profile: Profile) -> dict[str, bool]:
         # --sshkeys, and must not assert that Proxmox generated authorized keys it was
         # never given.
         "ssh_public_key": bool(CONFIG["SSH_PUBLIC_KEY_FILE"]),
+        # A Docker container created with keyctl=1,nesting=1 (LXC_DOCKER_FEATURES).
+        "docker_features": "docker" in profile.flags
+        and CONFIG["LXC_DOCKER_FEATURES"] == "keyctl,nesting",
     }
 
 

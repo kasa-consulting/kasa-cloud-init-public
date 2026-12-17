@@ -246,12 +246,17 @@ def validate_generated_lxc(profile: Profile, artifact: LxcArtifact) -> None:
     if re.search(r"--unprivileged\s+0\b", command):
         fail(f"{name}: container must never be created privileged")
 
-    if profile.docker:
+    if profile_flags(profile)["docker_features"]:
         if granted != {"keyctl=1", "nesting=1"}:
             fail(
                 f"{name}: a Docker profile must grant exactly keyctl=1 and "
                 f"nesting=1, found {sorted(granted) or 'nothing'}"
             )
+    elif profile.docker and features:
+        fail(
+            f"{name}: a Docker profile built with LXC_DOCKER_FEATURES=none must "
+            f"pass no --features at all, found {features}"
+        )
     elif features:
         fail(
             f"{name}: a base profile must pass no --features at all; Proxmox "

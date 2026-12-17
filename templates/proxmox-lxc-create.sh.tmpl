@@ -206,7 +206,7 @@ pct create "$CTID" "$template_volume" \
   --hostname "$HOSTNAME" \
   --ostype debian \
   --unprivileged 1 \
-#% if docker
+#% if docker_features
   --features keyctl=1,nesting=1 \
 #% endif
   --rootfs "${ROOTFS_STORAGE}:${ROOT_DISK_SIZE}" \
@@ -258,12 +258,22 @@ mp0_options=$(printf '%s\n' "$config" | sed -n 's/^mp0: //p')
 printf '%s\n' "$mp0_options" | tr ',' '\n' | grep -qx "mp=${APPDATA_MOUNT}" \
   || fail "mp0 is not mounted at $APPDATA_MOUNT"
 
-#% if docker
+#% if docker_features
 # Docker needs exactly these two, and nothing beyond them. keyctl lets the
 # daemon use the kernel keyring from inside a user namespace; nesting exposes
 # procfs and sysfs so it can start containers of its own.
 has_feature keyctl=1 || fail "container $CTID is missing keyctl=1, which Docker needs"
 has_feature nesting=1 || fail "container $CTID is missing nesting=1, which Docker needs"
+#% endif
+#% if docker
+#% if not docker_features
+# Built with LXC_DOCKER_FEATURES=none: this container must carry neither.
+for granted in keyctl=1 nesting=1; do
+  if has_feature "$granted"; then
+    fail "container $CTID has $granted, which this build does not grant"
+  fi
+done
+#% endif
 #% endif
 
 # Proxmox omits a false onboot from the config, so an absent line reads as 0.

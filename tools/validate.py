@@ -42,6 +42,7 @@ from render import (
     load_image,
     load_release,
     lxc_template_name,
+    profile_flags,
     render,
     template_name,
 )
@@ -2051,13 +2052,19 @@ def validate_lxc_features(profile: Profile, command: str) -> None:
     if re.search(r"--unprivileged\s+0\b", command):
         report(name, "the LXC create script must never create a privileged container")
 
-    if profile.docker:
+    if profile_flags(profile)["docker_features"]:
         if granted != {"keyctl=1", "nesting=1"}:
             report(
                 name,
                 "a Docker LXC profile must grant exactly keyctl=1 and nesting=1, "
                 f"found {sorted(granted) or 'nothing'}",
             )
+    elif profile.docker and features:
+        report(
+            name,
+            "a Docker LXC profile built with LXC_DOCKER_FEATURES=none must pass "
+            f"no --features at all, found {features}",
+        )
     elif features:
         report(
             name,

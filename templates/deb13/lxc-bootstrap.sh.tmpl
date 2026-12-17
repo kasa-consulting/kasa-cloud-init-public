@@ -65,10 +65,17 @@ fail() {
 
 on_error() {
   printf '[kasa] ERROR: bootstrap failed at line %s (exit %s)\n' "$2" "$1" >&2
-#% if docker
+#% if docker_features
   printf '%s\n' \
     '[kasa] If the Docker daemon failed to start, check that this container was' \
     '[kasa] created with features keyctl=1,nesting=1 and is still unprivileged.' >&2
+#% endif
+#% if docker
+#% if not docker_features
+  printf '%s\n' \
+    '[kasa] If the Docker daemon failed to start, this container was built with' \
+    '[kasa] no LXC features: keep the journal as evidence before adding any.' >&2
+#% endif
 #% endif
   exit "$1"
 }
@@ -166,10 +173,10 @@ mountpoint -q -- "$APPDATA_MOUNT" || fail \
   "$APPDATA_MOUNT is not a mount point; attach it on the host with 'pct set <ctid> --mp0 <storage>:<size>,mp=$APPDATA_MOUNT'"
 
 #% if docker
-# Nesting exposes a writable cgroup2 tree; without it the Docker daemon cannot
-# create the container cgroups it needs.
+# The Docker daemon creates its container cgroups in the cgroup2 tree Proxmox
+# delegates to the container.
 [ -e /sys/fs/cgroup/cgroup.controllers ] || fail \
-  "cgroup v2 is not available; create the container with features nesting=1"
+  "cgroup v2 is not available inside this container"
 #% endif
 
 log "Preflight passed: unprivileged Debian $os_version LXC, APPDATA mounted, SSH key present"
