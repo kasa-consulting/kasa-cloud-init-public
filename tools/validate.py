@@ -1845,6 +1845,67 @@ def validate_lxc_mount_compat(profile: Profile, bootstrap: str) -> None:
         )
 
 
+LXC_NETWORK_ONLINE_DROPIN = (
+    "/etc/systemd/system/networking.service.d/90-kasa-network-online.conf"
+)
+# Byte-identical with kasa-ansible roles/kasa_lxc_network_online.
+LXC_NETWORK_ONLINE_CONTENT = (
+    "# Managed by kasa-cloud-init and kasa-ansible roles/kasa_lxc_network_online"
+    " (kasa-cloud-init #112).\n"
+    "[Unit]\n"
+    "Before=network-online.target\n"
+)
+
+
+def validate_lxc_network_online(profile: Profile, bootstrap: str) -> None:
+    """network-online.target must wait for ifupdown2's networking.service.
+
+    The Debian 13 container template brings the network up with ifupdown2, whose
+    networking.service is not ordered before network-online.target, so a unit
+    ordered after the target started before the DHCP lease and could not bind the
+    guest's address (nginx on graylog and kasa-manager, kasa-cloud-init #112).
+    Every profile, with nesting or without, adds the ordering in a drop-in and
+    verifies it. It is ordering only: the bootstrap never restarts networking,
+    which would drop the connection it runs over.
+    """
+    name = profile.name
+    written = lxc_written_file(bootstrap, LXC_NETWORK_ONLINE_DROPIN)
+    if not written:
+        report(name, f"the LXC bootstrap must write {LXC_NETWORK_ONLINE_DROPIN}")
+    elif written != LXC_NETWORK_ONLINE_CONTENT:
+        report(
+            name,
+            f"{LXC_NETWORK_ONLINE_DROPIN} must stay byte-identical with kasa-ansible "
+            "roles/kasa_lxc_network_online",
+        )
+
+    body = strip_comments(bootstrap)
+    written_at = body.find(f"install_file {LXC_NETWORK_ONLINE_DROPIN} ")
+    if written_at != -1 and body.find("systemctl daemon-reload", written_at) == -1:
+        report(name, "the LXC bootstrap must reload systemd after writing the drop-in")
+    for fragment in (
+        "systemctl show --property=Before --value networking.service",
+        '*" network-online.target "*) ;;',
+    ):
+        if fragment not in body:
+            report(
+                name,
+                "the LXC bootstrap must verify that networking.service is ordered "
+                "before network-online.target",
+            )
+            break
+
+    verbs = "restart|try-restart|reload-or-restart|reload|stop|mask|disable"
+    if re.search(rf"systemctl (?:{verbs})\b[^\n]*\bnetworking\b", body) or re.search(
+        r"(?m)^\s*if(?:up|down|reload)\b", body
+    ):
+        report(
+            name,
+            "the LXC bootstrap must not restart, stop or reconfigure networking: "
+            "the fix is ordering only and the bootstrap runs over that network",
+        )
+
+
 def validate_lxc_appdata(profile: Profile, bootstrap: str) -> None:
     """APPDATA is a Proxmox-managed mount the container only ever checks."""
     name = profile.name
@@ -2496,6 +2557,7 @@ def main() -> int:
             validate_lxc_logging(profile, bootstrap)
             validate_lxc_var_log(profile, bootstrap)
             validate_lxc_mount_compat(profile, bootstrap)
+            validate_lxc_network_online(profile, bootstrap)
             validate_lxc_appdata(profile, bootstrap)
             validate_lxc_host_keys(profile, bootstrap)
             validate_lxc_omissions(profile, bootstrap)

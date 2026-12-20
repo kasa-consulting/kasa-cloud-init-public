@@ -231,6 +231,33 @@ systemctl start tmp.mount run-lock.mount dev-mqueue.mount
 log "Packaged mount units use the classic mount API"
 #% endif
 
+# --- network-online.target ----------------------------------------------------
+# Proxmox's Debian 13 container template brings the network up with ifupdown2,
+# whose networking.service (3.0.0-1.3) is ordered Before=shutdown.target only.
+# network-online.target Wants it but does not wait for it, so a unit ordered
+# After=network-online.target starts before the DHCP lease and cannot bind the
+# guest's own address: nginx failed at boot on graylog (CT 921) and
+# kasa-manager (917) with "bind() ... (99: Cannot assign requested address)",
+# measured 2026-12-20 (kasa-cloud-init #112). Classic ifupdown and Proxmox's own
+# ifupdown2 build carry this ordering in the packaged unit; adding it again
+# there changes nothing. networking.service has DefaultDependencies=no and is
+# ordered after nothing that waits for the network, so this adds no cycle.
+#
+# Byte-identical with kasa-ansible roles/kasa_lxc_network_online, which
+# converges containers bootstrapped before this. Change one and change the
+# other.
+#
+# Ordering only: the reload makes it apply from the next boot (and to anything
+# started later), and networking is never restarted, so the bootstrap does not
+# drop the connection it runs over.
+install_file /etc/systemd/system/networking.service.d/90-kasa-network-online.conf 0644 <<'EOF'
+# Managed by kasa-cloud-init and kasa-ansible roles/kasa_lxc_network_online (kasa-cloud-init #112).
+[Unit]
+Before=network-online.target
+EOF
+systemctl daemon-reload
+log "network-online.target waits for networking.service"
+
 # --- APPDATA guard -----------------------------------------------------------
 # One script, used by a boot-time unit on every profile and additionally as an
 # ExecStartPre on the Docker units, so there is a single definition of what a
@@ -1021,6 +1048,11 @@ for unit in tmp.mount run-lock.mount dev-mqueue.mount; do
   systemctl is-active --quiet "$unit" || fail "$unit is not active"
 done
 #% endif
+
+case " $(systemctl show --property=Before --value networking.service) " in
+  *" network-online.target "*) ;;
+  *) fail "networking.service is not ordered before network-online.target" ;;
+esac
 
 # A guest needs at least one way to authenticate an operator. Either anchor alone is
 # enough; neither means a container nobody can enter, so failing here is the point.

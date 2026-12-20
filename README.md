@@ -522,6 +522,14 @@ step, so the three units failed at every boot. The bootstrap sets
 `LIBMOUNT_FORCE_MOUNT2=always` in a drop-in for each unit, which selects the
 classic `mount(2)` call the profile allows, instead of granting a feature.
 
+Every container, with `nesting` or without, also orders its network before
+`network-online.target`. The Debian 13 template brings the network up with
+ifupdown2, whose `networking.service` does not declare that ordering, so a
+service started after `network-online.target` (nginx, for example) could start
+before the DHCP lease and fail to bind the container's own address. The
+bootstrap adds `Before=network-online.target` in a drop-in; it does not restart
+networking.
+
 Nothing enables `fuse`, `mknod`, `mount=`, `force_rw_sys`, privileged mode, or
 an AppArmor override. The container keeps its normal AppArmor profile. The
 create script re-reads `pct config` after creation and fails if any of those
