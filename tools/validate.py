@@ -1781,6 +1781,70 @@ def validate_lxc_var_log(profile: Profile, bootstrap: str) -> None:
             report(profile.name, "the LXC bootstrap must not put /var/log on a tmpfs")
 
 
+LXC_MOUNT_COMPAT_UNITS = ("tmp.mount", "run-lock.mount", "dev-mqueue.mount")
+
+
+def validate_lxc_mount_compat(profile: Profile, bootstrap: str) -> None:
+    """Debian's packaged mount units must work in a container without nesting.
+
+    util-linux 2.41 mounts through the new mount API, whose move step the Proxmox
+    AppArmor profile for a container without nesting denies, so tmp.mount,
+    run-lock.mount and dev-mqueue.mount fail at boot and on every unit that pulls
+    /tmp in (measured 2026-12-20 on hv1). The bootstrap selects the classic mount
+    API for exactly those units, before it first writes to /tmp, and starts them
+    rather than restarting them so a re-run never unmounts a live /tmp. A
+    container with nesting mounts them as shipped and carries none of it.
+    """
+    name = profile.name
+    body = strip_comments(bootstrap)
+    if "nesting=1" in docker_features(profile):
+        if "LIBMOUNT_FORCE_MOUNT2" in body:
+            report(
+                name,
+                "a container with nesting mounts the packaged units as shipped; "
+                "the LXC bootstrap must not select the classic mount API there",
+            )
+        return
+
+    units = " ".join(LXC_MOUNT_COMPAT_UNITS)
+    start = f"systemctl start {units}"
+    for fragment, message in (
+        (f"for unit in {units}; do", "must cover tmp.mount, run-lock.mount and dev-mqueue.mount"),
+        (
+            '"/etc/systemd/system/$unit.d/90-kasa-mount-compat.conf"',
+            "must write the drop-in kasa-ansible roles/kasa_lxc_mount_compat writes",
+        ),
+        (
+            "[Mount]\nEnvironment=LIBMOUNT_FORCE_MOUNT2=always\n",
+            "must select the classic mount API in the mount units' [Mount] section",
+        ),
+        ("systemctl daemon-reload", "must reload systemd before starting the mounts"),
+        (start, "must start the mount units"),
+        ('systemctl is-active --quiet "$unit"', "must verify the mount units are active"),
+    ):
+        if fragment not in body:
+            report(name, f"the LXC bootstrap {message}")
+
+    for unit in LXC_MOUNT_COMPAT_UNITS:
+        for verb in ("restart", "reload-or-restart", "stop", "mask"):
+            if re.search(rf"systemctl {verb}\b[^\n]*\b{re.escape(unit)}", body):
+                report(
+                    name,
+                    f"the LXC bootstrap must not {verb} {unit}: a re-run would unmount "
+                    "or hide what running services hold, and a masked tmp.mount leaves "
+                    "/tmp on the root disk",
+                )
+
+    started = body.find(start)
+    first_tmp_user = body.find("apt-get update")
+    if started != -1 and first_tmp_user != -1 and started > first_tmp_user:
+        report(
+            name,
+            "the LXC bootstrap must start the mount units before it first writes to "
+            "/tmp, or the new tmpfs hides what it left there",
+        )
+
+
 def validate_lxc_appdata(profile: Profile, bootstrap: str) -> None:
     """APPDATA is a Proxmox-managed mount the container only ever checks."""
     name = profile.name
@@ -2431,6 +2495,7 @@ def main() -> int:
             validate_lxc_ca_certs(profile, bootstrap)
             validate_lxc_logging(profile, bootstrap)
             validate_lxc_var_log(profile, bootstrap)
+            validate_lxc_mount_compat(profile, bootstrap)
             validate_lxc_appdata(profile, bootstrap)
             validate_lxc_host_keys(profile, bootstrap)
             validate_lxc_omissions(profile, bootstrap)

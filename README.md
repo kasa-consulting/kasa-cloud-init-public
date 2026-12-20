@@ -515,6 +515,13 @@ feature the build does not grant.
 > it has. That is the cost of running Docker here, and it is why the two base
 > profiles do not pay it.
 
+A container without `nesting` still mounts Debian's `/tmp`, `/run/lock` and
+`/dev/mqueue` as shipped. util-linux 2.41 mounts through the new mount API, and
+the AppArmor profile Proxmox generates without `nesting` denies that API's move
+step, so the three units failed at every boot. The bootstrap sets
+`LIBMOUNT_FORCE_MOUNT2=always` in a drop-in for each unit, which selects the
+classic `mount(2)` call the profile allows, instead of granting a feature.
+
 Nothing enables `fuse`, `mknod`, `mount=`, `force_rw_sys`, privileged mode, or
 an AppArmor override. The container keeps its normal AppArmor profile. The
 create script re-reads `pct config` after creation and fails if any of those

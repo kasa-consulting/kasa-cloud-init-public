@@ -197,6 +197,40 @@ ln -sf "/usr/share/zoneinfo/$TIMEZONE" /etc/localtime
 printf '%s\n' "$TIMEZONE" | install_file /etc/timezone 0644
 log "Timezone set to $TIMEZONE"
 
+#% if not docker_nesting
+# --- Packaged mount units ------------------------------------------------------
+# Debian 13 mounts /tmp, /run/lock and /dev/mqueue through tmp.mount,
+# run-lock.mount and dev-mqueue.mount, and util-linux 2.41 does it through the
+# new mount API. The AppArmor profile Proxmox generates for a container without
+# nesting denies that API's move step ("apparmor=DENIED operation=mount ...
+# flags=rw, move" on the node), so all three fail at boot as "tmpfs already
+# mounted on /dev/shm" and fail again whenever a unit that needs /tmp starts.
+# The classic mount(2) call is allowed. Selecting it per unit keeps Debian's
+# mount options and leaves nesting and AppArmor as they are; masking the units
+# would instead leave /tmp on the root disk, unlike every other Debian 13 guest.
+# Measured 2026-12-20 on hv1: graylog (CT 921), kasa-manager (917) and
+# proton-mail (916) failed all three; containers with nesting did not.
+#
+# Byte-identical with kasa-ansible roles/kasa_lxc_mount_compat, which converges
+# containers bootstrapped before this. Change one and change the other.
+#
+# Here, before anything in this bootstrap writes to /tmp, so the new tmpfs hides
+# nothing. start, not restart: on a re-run the mounts are already up, and
+# restarting tmp.mount would unmount a /tmp that running services hold.
+for unit in tmp.mount run-lock.mount dev-mqueue.mount; do
+  install_file "/etc/systemd/system/$unit.d/90-kasa-mount-compat.conf" 0644 <<'EOF'
+# Managed by kasa-cloud-init and kasa-ansible roles/kasa_lxc_mount_compat.
+# New mount API fails under the Proxmox non-nesting profile.
+# Keep nesting disabled and retain the mount units' security options.
+[Mount]
+Environment=LIBMOUNT_FORCE_MOUNT2=always
+EOF
+done
+systemctl daemon-reload
+systemctl start tmp.mount run-lock.mount dev-mqueue.mount
+log "Packaged mount units use the classic mount API"
+#% endif
+
 # --- APPDATA guard -----------------------------------------------------------
 # One script, used by a boot-time unit on every profile and additionally as an
 # ExecStartPre on the Docker units, so there is a single definition of what a
@@ -981,6 +1015,12 @@ if findmnt --noheadings --output FSTYPE --mountpoint /var/log 2>/dev/null \
     | grep -qx tmpfs; then
   fail "/var/log is backed by tmpfs; packages that create log directories would lose them"
 fi
+
+#% if not docker_nesting
+for unit in tmp.mount run-lock.mount dev-mqueue.mount; do
+  systemctl is-active --quiet "$unit" || fail "$unit is not active"
+done
+#% endif
 
 # A guest needs at least one way to authenticate an operator. Either anchor alone is
 # enough; neither means a container nobody can enter, so failing here is the point.
