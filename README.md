@@ -328,7 +328,7 @@ or only for rootless Docker. See
 | Remote syslog | Volatile journal forwarded to `SYSLOG_SERVER:SYSLOG_PORT` over authenticated TLS, memory-only queue | `/etc/rsyslog.d/01-remote.conf` |
 | Local logging | profiles without `-syslog` use normal disk-backed rsyslog files and persistent fail2ban state | Distribution package defaults |
 | `/var/log` | Persistent on every profile; never a tmpfs, so package-created log directories survive a reboot | Distribution package defaults |
-| Docker | Rootless, `data-root` on `/mnt/appdata/docker`, journald log driver | `~admin/.config/docker/daemon.json` |
+| Docker | Rootless as the unprivileged `kasa-docker` account, `data-root` on `/mnt/appdata/docker`, journald log driver | `~kasa-docker/.config/docker/daemon.json` |
 | APPDATA | Every VM gets a disk matched by WWN and serial, ext4 labelled `APPDATA`, mounted at `/mnt/appdata` | `bootcmd`, `appdata-verify.service` |
 | First boot | Self-checks the bootstrap and remains running; failures write `/home/admin/logs/` | `cloud-init-post-verify.service` |
 
@@ -347,10 +347,16 @@ The VM profiles run Docker rootless. The profile descriptions in
 description is copied into both a VM's and a container's provenance file and the
 two implement Docker differently.
 
-The daemon runs as `admin` through a systemd user service, started at boot by
-lingering. The rootful `docker.service` and `docker.socket` are masked before
-the packages install, so the root daemon never runs and `/var/lib/docker` is
-never created — first boot fails if it finds one.
+The daemon runs as `kasa-docker` (uid and gid 1100) through a systemd user
+service, started at boot by lingering. Container root maps to the daemon's uid,
+so an escape lands on that account: it has no login shell, a locked password,
+no supplementary groups and no sudo rule, and it alone owns the subordinate
+range `100000:65536`. `admin` stays the interactive login with its sudo rule,
+but has no subordinate range and does not linger. `acl` is installed so Ansible
+can hand modules to `kasa-docker` as an unprivileged `become_user`. The rootful
+`docker.service` and `docker.socket` are masked before the packages install, so
+the root daemon never runs and `/var/lib/docker` is never created — first boot
+fails if it finds one.
 
 Docker packages come from the matching official repository. Debian uses
 `download.docker.com/linux/debian` with suite `trixie`; Ubuntu uses
@@ -376,8 +382,8 @@ Consequences worth knowing:
   therefore the collector; read them locally with
   `journalctl -t docker/<container>` (`admin` is in `adm`).
 - **`admin` is not in a `docker` group**, because there is no root daemon to
-  grant access to. Use the user socket:
-  `export DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock`.
+  grant access to. Reach the daemon through `kasa-docker`:
+  `sudo -u kasa-docker env XDG_RUNTIME_DIR=/run/user/1100 DOCKER_HOST=unix:///run/user/1100/docker.sock docker ps`.
 - AppArmor confinement of containers is not available in rootless mode. seccomp
   and cgroup namespaces are.
 

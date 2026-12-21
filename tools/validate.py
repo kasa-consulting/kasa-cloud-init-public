@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import subprocess
@@ -84,14 +85,27 @@ LXC_ROOT_CA_PATH = f"{LXC_CA_ANCHOR_DIR}/kasa-internal-root.crt"
 # rejects cannot exist.
 OPENSSH_PUBLIC_KEY = r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+) [A-Za-z0-9+/]+=*( .*)?"
 
+# The rootless Docker daemon's account. Never admin: admin has passwordless sudo, so a
+# container escape to the daemon's uid would be root. The uid is fixed so that firewall
+# rules and file ownership mean the same thing on every clone.
+DOCKER_USER = "kasa-docker"
+DOCKER_UID = 1100
+DOCKER_HOME = f"/home/{DOCKER_USER}"
+DOCKER_SUBID = f"{DOCKER_USER}:100000:65536"
+# Root-owned sources for the account's configuration. Root never writes under DOCKER_HOME:
+# the account owns that tree, so a path in it can be a link it planted.
+DOCKER_DAEMON_JSON_SOURCE = f"/etc/{DOCKER_USER}/daemon.json"
+DOCKER_DAEMON_JSON = f"{DOCKER_HOME}/.config/docker/daemon.json"
+DOCKER_APPDATA_DROP_IN = "/etc/systemd/user/docker.service.d/10-require-appdata.conf"
+
 # Paths that must appear only in the docker profile.
 DOCKER_ONLY_PATHS = (
     "/etc/apt/sources.list.d/docker.sources",
     "/etc/systemd/system/user@.service.d/10-delegate.conf",
     "/etc/modules-load.d/60-rootless-docker.conf",
     "/etc/tmpfiles.d/60-appdata-docker.conf",
-    "/home/admin/.config/docker/daemon.json",
-    "/home/admin/.config/systemd/user/docker.service.d/10-require-appdata.conf",
+    DOCKER_DAEMON_JSON_SOURCE,
+    DOCKER_APPDATA_DROP_IN,
 )
 
 APPDATA_PATHS = (
@@ -195,6 +209,11 @@ def strip_comments(text: str) -> str:
     return "\n".join(
         line for line in text.splitlines() if not line.strip().startswith("#")
     )
+
+
+def join_continuations(text: str) -> str:
+    """One shell command per line, so a line scan cannot be split around a backslash."""
+    return re.sub(r"\\\n\s*", " ", text)
 
 
 def validate_ssh_source_restriction(profile: Profile, document: dict) -> None:
@@ -1075,6 +1094,8 @@ def validate_docker_rootless(
         for package in ("docker-ce", "containerd.io", "uidmap"):
             if package in packages:
                 report(name, f"non-docker profile must not install {package}")
+        if DOCKER_USER in finalize:
+            report(name, f"non-docker profile must not create {DOCKER_USER}")
         verify = files.get("/usr/local/sbin/appdata-verify", {}).get("content", "")
         if "/mnt/appdata/docker" in verify:
             report(name, "non-docker profile must not validate a Docker data-root")
@@ -1105,6 +1126,7 @@ def validate_docker_rootless(
     if modules_load.strip() != "nf_tables":
         report(name, "Docker profile must load nf_tables and nothing else on every boot")
     for package in (
+        "acl",
         "dbus-user-session",
         "docker-ce",
         "docker-ce-rootless-extras",
@@ -1139,23 +1161,69 @@ def validate_docker_rootless(
             "the daemon starts once and creates /var/lib/docker",
         )
 
-    daemon = files.get("/home/admin/.config/docker/daemon.json", {})
-    if daemon.get("defer") is not True:
-        report(
-            name,
-            "the admin-owned daemon.json must be deferred; the user does not "
-            "exist when write-files runs",
+    # A new instance id reruns both write-files modules. By then the account owns its
+    # home, and root writing a path it controls follows whatever link it planted there.
+    for path in files:
+        normal = posixpath.normpath(path)
+        for owned in (DOCKER_HOME, "/mnt/appdata/docker"):
+            if normal == owned or normal.startswith(f"{owned}/"):
+                report(name, f"root must never write under {owned}: {path}")
+    daemon = files.get(DOCKER_DAEMON_JSON_SOURCE, {})
+    if daemon.get("owner") != "root:root" or daemon.get("permissions") != "0644":
+        report(name, f"{DOCKER_DAEMON_JSON_SOURCE} must be root:root 0644")
+    install = re.search(
+        rf"runuser -u {re.escape(DOCKER_USER)} -- install -D -m 0600 "
+        rf"{re.escape(DOCKER_DAEMON_JSON_SOURCE)}\s*\\?\s*{re.escape(DOCKER_DAEMON_JSON)}\n",
+        finalize,
+    )
+    setup = finalize.find("dockerd-rootless-setuptool.sh")
+    if not install:
+        report(name, f"{DOCKER_USER} must install its own daemon.json from {DOCKER_DAEMON_JSON_SOURCE}")
+    elif setup < 0 or install.start() > setup:
+        report(name, "daemon.json must be installed before the rootless Docker install")
+    # Root names the home only in these commands; anything else that touches it,
+    # a recursive chown or a write beneath it, runs as the account or not at all.
+    root_home_lines = {
+        f"/usr/sbin/useradd --uid {DOCKER_UID} --gid {DOCKER_USER} --home-dir {DOCKER_HOME} "
+        f'--create-home --shell /usr/sbin/nologin --comment "KASA rootless Docker daemon" '
+        f"{DOCKER_USER}",
+        f'[ "$(getent passwd {DOCKER_USER} | cut -d: -f6)" = {DOCKER_HOME} ] || {{',
+        f'echo "{DOCKER_USER} home is $(getent passwd {DOCKER_USER} | cut -d: -f6), '
+        f'expected {DOCKER_HOME}" >&2',
+        f"chown {DOCKER_USER}:{DOCKER_USER} {DOCKER_HOME}",
+        f"chmod 0700 {DOCKER_HOME}",
+    }
+    home_token = re.compile(rf"{re.escape(DOCKER_HOME)}(?![\w.-])")
+    for line in join_continuations(strip_comments(finalize)).splitlines():
+        command = " ".join(line.split())
+        if not home_token.search(command):
+            continue
+        if command in root_home_lines:
+            continue
+        if command.startswith(f"runuser -u {DOCKER_USER} -- ") and not re.search(
+            r"[;&|<>`]|\$\(", command
+        ):
+            continue
+        report(name, f"root must not touch {DOCKER_HOME} beyond creating it: {command}")
+    for path, entry in files.items():
+        # In sudoers "#1100" is a uid and "#include" a directive; other "#" lines are comments.
+        content = "\n".join(
+            line
+            for line in entry.get("content", "").splitlines()
+            if not re.match(r"\s*#(?!\d|include)", line)
         )
-    if daemon.get("owner") != "admin:admin":
-        report(name, "daemon.json must be owned by admin")
+        if path.startswith("/etc/sudoers") and (
+            DOCKER_USER in content or f"#{DOCKER_UID}" in content
+        ):
+            report(name, f"{DOCKER_USER} must have no sudo rule: {path}")
     if '"data-root": "/mnt/appdata/docker"' not in daemon.get("content", ""):
         report(name, "daemon.json data-root must be /mnt/appdata/docker")
     if "/etc/docker/daemon.json" in files:
         report(name, "a rootless daemon reads ~/.config/docker/daemon.json, not /etc")
 
-    drop_in = files.get(
-        "/home/admin/.config/systemd/user/docker.service.d/10-require-appdata.conf", {}
-    )
+    drop_in = files.get(DOCKER_APPDATA_DROP_IN, {})
+    if drop_in.get("owner") != "root:root" or drop_in.get("permissions") != "0644":
+        report(name, "the APPDATA guard must be root:root 0644, out of the account's reach")
     if "ExecStartPre=/usr/bin/test -O /mnt/appdata/docker" not in drop_in.get(
         "content", ""
     ):
@@ -1168,13 +1236,13 @@ def validate_docker_rootless(
         report(name, "cgroup v2 delegation is required for --cpus and --memory")
 
     tmpfiles = files.get("/etc/tmpfiles.d/60-appdata-docker.conf", {}).get("content", "")
-    if "d /mnt/appdata/docker 0700 admin admin" not in tmpfiles:
-        report(name, "the data-root must be created by tmpfiles.d, owned by admin")
+    if f"d /mnt/appdata/docker 0700 {DOCKER_USER} {DOCKER_USER}" not in tmpfiles:
+        report(name, f"the data-root must be created by tmpfiles.d, owned by {DOCKER_USER}")
 
     verify = files.get("/usr/local/sbin/appdata-verify", {}).get("content", "")
     for fragment in (
         "[ -d /mnt/appdata/docker ]",
-        "stat -c '%U' /mnt/appdata/docker",
+        f"[ \"$(stat -c '%U' /mnt/appdata/docker)\" = {DOCKER_USER} ]",
         'docker_root_mode="$(stat -c \'%a\' /mnt/appdata/docker)"',
     ):
         if fragment not in verify:
@@ -1187,18 +1255,23 @@ def validate_docker_rootless(
     elif finalize.index(create_data_root) > finalize.index(start_verify):
         report(name, "the Docker data-root must exist before APPDATA verification starts")
 
-    if "loginctl enable-linger admin" not in finalize:
+    if f"loginctl enable-linger {DOCKER_USER}" not in finalize:
         report(name, "lingering is required for the daemon to start without a login")
+    if "enable-linger admin" in finalize:
+        report(name, "admin only logs in; nothing of its own may linger")
+    admin_linger = finalize.find("[ ! -e /var/lib/systemd/linger/admin ]")
+    for later in (
+        "systemd-tmpfiles --create /etc/tmpfiles.d/60-appdata-docker.conf",
+        "-e '/^admin:/d'",
+    ):
+        if admin_linger >= 0 and later in finalize and finalize.index(later) < admin_linger:
+            report(name, f"admin's linger must be refused before: {later}")
 
-    # write-files creates the parents of the deferred admin-owned files as root,
-    # so dockerd-rootless-setuptool.sh cannot write ~/.config/systemd/user until
-    # the recursive chown has run. Verified the hard way: without it the install
-    # dies with "Permission denied".
-    chown = "chown -R admin:admin /home/admin"
-    if chown not in finalize:
-        report(name, f"finalize must run {chown!r} before installing rootless Docker")
-    elif finalize.index(chown) > finalize.index("dockerd-rootless-setuptool.sh"):
-        report(name, f"{chown!r} must come before the rootless Docker install")
+    validate_docker_account(name, finalize)
+
+    # A recursive chown by root walks a tree the account controls on every rerun.
+    if re.search(rf"chown\s+(-\S*R\S*|--recursive)\b[^\n]*{re.escape(DOCKER_HOME)}", finalize):
+        report(name, f"root must not chown {DOCKER_HOME} recursively")
     # Comments stripped: both of these are named in prose explaining why they
     # are not used, and matching that prose would be a false positive.
     finalize_code = strip_comments(finalize)
@@ -1234,14 +1307,84 @@ def validate_docker_rootless(
     for fragment in (modprobe, module_check):
         if fragment not in finalize:
             report(name, f"rootless Docker setup is missing: {fragment}")
-    if modprobe in finalize and finalize.index(modprobe) > finalize.index(installer):
+    if installer not in finalize:
+        report(name, f"rootless Docker setup is missing: {installer}")
+    elif modprobe in finalize and finalize.index(modprobe) > finalize.index(installer):
         report(name, "nf_tables must load before the rootless Docker installer")
     if "--add-subuids" not in finalize or "--add-subgids" not in finalize:
-        report(name, "finalize must assert admin has subordinate ID ranges")
+        report(name, f"finalize must give {DOCKER_USER} its subordinate ID ranges")
 
     # A hardcoded 1000 is correct until it is not, and the failure is silent.
     for match in re.findall(r"/run/user/(\d+)", finalize):
         report(name, f"hardcoded uid {match} in /run/user path; derive it with id -u")
+
+
+def validate_docker_account(name: str, finalize: str) -> None:
+    """The daemon's account exists, is unprivileged, and is the only one that is.
+
+    Before 2026-12, every docker template ran the rootless daemon as admin, which holds
+    `NOPASSWD: ALL`: container root mapped to a uid that could become host root with one
+    sudo. The point of this account is that it cannot.
+    """
+    code = strip_comments(finalize)
+    for fragment, why in (
+        (f"if ! getent passwd {DOCKER_USER} >/dev/null; then",
+         "account creation must be guarded for reruns"),
+        (f"getent group {DOCKER_USER} >/dev/null ||", "group creation must be guarded for reruns"),
+        (f"/usr/sbin/groupadd --gid {DOCKER_UID} {DOCKER_USER}", "needs its own fixed gid"),
+        (f"--uid {DOCKER_UID}", "needs its fixed uid"),
+        ("--shell /usr/sbin/nologin", "must have no login shell"),
+        (f'[ "$(getent passwd {DOCKER_USER} | cut -d: -f7)" = /usr/sbin/nologin ]',
+         "must assert it has no login shell"),
+        (f'[ "$(getent passwd {DOCKER_USER} | cut -d: -f6)" = {DOCKER_HOME} ]',
+         "must assert its home"),
+        ("[ ! -e /var/lib/systemd/linger/admin ]", "must assert admin does not linger"),
+        (f'[ "$(id -u {DOCKER_USER})" = {DOCKER_UID} ]', "must assert its uid"),
+        (f'[ "$(id -g {DOCKER_USER})" = {DOCKER_UID} ]', "must assert its gid"),
+        (f'[ "$(id -nG {DOCKER_USER})" = {DOCKER_USER} ]', "must assert no extra groups"),
+        (f"[ \"$(passwd -S {DOCKER_USER} | awk '{{print $2}}')\" = L ]",
+         "must assert its password is locked"),
+        (f"sudo -n -l -U {DOCKER_USER}", "must assert it has no sudo rule"),
+        ('*"is not allowed to run sudo"*) ;;', "must act on the sudo query's result"),
+        (f"chmod 0700 {DOCKER_HOME}", "its home must be private"),
+        ("-e '/^admin:/d'", "admin must lose its subordinate range"),
+        (f'= {DOCKER_SUBID} ]', "the subordinate files must hold exactly its range"),
+    ):
+        if fragment not in code:
+            report(name, f"{DOCKER_USER} {why}: {fragment}")
+
+    # Everything the daemon does runs as the daemon account, never as admin.
+    for forbidden in (
+        "runuser -u admin",
+        "--add-subuids 100000-165535 admin",
+        "--add-subgids 100000-165535 admin",
+        f"{DOCKER_USER} ALL=",
+        "--groups docker",
+        "usermod -aG docker",
+    ):
+        if forbidden in code:
+            report(name, f"the rootless daemon must not run as or grant privilege: {forbidden}")
+    # Nothing may grant the account privilege after the assertions above have run.
+    for line in join_continuations(code).splitlines():
+        if DOCKER_USER not in line and f"#{DOCKER_UID}" not in line:
+            continue
+        if re.search(r"\b(gpasswd|chpasswd|chsh|adduser|visudo)\b|sudoers", line) or (
+            "usermod" in line and "--add-subuids" not in line
+        ):
+            report(name, f"nothing beyond its creation may change the account or grant it privilege: {line.strip()}")
+    if f"runuser -u {DOCKER_USER} --" not in code:
+        report(name, f"the rootless daemon must be installed as {DOCKER_USER}")
+
+    # The account must exist before anything resolves it by name.
+    marker = f"--uid {DOCKER_UID}"
+    if marker in code:
+        for later in (
+            "systemd-tmpfiles --create /etc/tmpfiles.d/60-appdata-docker.conf",
+            "systemctl start appdata-verify.service",
+            "dockerd-rootless-setuptool.sh install",
+        ):
+            if later in code and code.index(later) < code.index(marker):
+                report(name, f"{DOCKER_USER} must exist before: {later}")
 
 
 def validate_release_specific(

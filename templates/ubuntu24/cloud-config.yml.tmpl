@@ -452,9 +452,9 @@ write_files:
     owner: root:root
     permissions: "0644"
     content: |
-      d /mnt/appdata/docker 0700 admin admin -
+      d /mnt/appdata/docker 0700 kasa-docker kasa-docker -
 
-  # Rootless Docker cannot load networking modules as admin. modules-load.d
+  # Rootless Docker cannot load networking modules as kasa-docker. modules-load.d
   # handles later boots; the finalizer loads it explicitly on the build boot
   # because write-files runs after systemd-modules-load.service.
   - path: /etc/modules-load.d/60-rootless-docker.conf
@@ -530,8 +530,8 @@ write_files:
         echo "Docker data-root is missing: /mnt/appdata/docker" >&2
         exit 1
       }
-      [ "$(stat -c '%U' /mnt/appdata/docker)" = admin ] || {
-        echo "Docker data-root is not owned by admin: $(stat -c '%U' /mnt/appdata/docker)" >&2
+      [ "$(stat -c '%U' /mnt/appdata/docker)" = kasa-docker ] || {
+        echo "Docker data-root is not owned by kasa-docker: $(stat -c '%U' /mnt/appdata/docker)" >&2
         exit 1
       }
       # dockerd sets this directory to 0710 when it starts, so an exact-mode
@@ -563,12 +563,13 @@ write_files:
       WantedBy=multi-user.target
 
 #% if docker
-  # Deferred to the final stage: the admin user does not exist yet when the
-  # write-files module runs, so owner: admin:admin would fail.
-  - path: /home/admin/.config/docker/daemon.json
-    owner: admin:admin
-    permissions: "0600"
-    defer: true
+  # Staged root-owned here; kasa-docker installs its own copy in the finalizer.
+  # Root never writes under that account's home: a new instance id reruns the
+  # write-files modules, and by then the account owns the tree and could point
+  # a path in it at any file root would then overwrite.
+  - path: /etc/kasa-docker/daemon.json
+    owner: root:root
+    permissions: "0644"
     content: |
       {
         "data-root": "/mnt/appdata/docker",
@@ -582,11 +583,13 @@ write_files:
       }
 
   # Refuse to start rather than silently populating the root disk if APPDATA is
-  # missing. This is what makes the boot ordering non-load-bearing.
-  - path: /home/admin/.config/systemd/user/docker.service.d/10-require-appdata.conf
-    owner: admin:admin
+  # missing. This is what makes the boot ordering non-load-bearing. A
+  # system-wide user-unit drop-in, root-owned so root never writes it under the
+  # account's home. It guards against a missing APPDATA, not against the
+  # account, which can shadow it with a drop-in of its own.
+  - path: /etc/systemd/user/docker.service.d/10-require-appdata.conf
+    owner: root:root
     permissions: "0644"
-    defer: true
     content: |
       [Service]
       ExecStartPre=/usr/bin/test -O /mnt/appdata/docker
@@ -644,10 +647,10 @@ write_files:
       dpkg-query --show --showformat='${binary:Package}\t${Version}\n' \
         2>/dev/null | sort > "$log_dir/packages.tsv" || true
 #% if docker
-      admin_uid="$(id -u admin 2>/dev/null || echo 0)"
-      runuser -u admin -- env \
-        XDG_RUNTIME_DIR="/run/user/${admin_uid}" \
-        DOCKER_HOST="unix:///run/user/${admin_uid}/docker.sock" \
+      docker_uid="$(id -u kasa-docker 2>/dev/null || echo 0)"
+      runuser -u kasa-docker -- env \
+        XDG_RUNTIME_DIR="/run/user/${docker_uid}" \
+        DOCKER_HOST="unix:///run/user/${docker_uid}/docker.sock" \
         docker version > "$log_dir/docker-version.txt" 2>&1 || \
         docker --version > "$log_dir/docker-version.txt" 2>&1 || true
 #% endif
@@ -1254,10 +1257,84 @@ write_files:
       fi
       install -d -m 0700 -o admin -g admin /home/admin/.ssh
       install -d -m 0700 -o admin -g admin /home/admin/apps
-      # Also fixes the parents of the deferred admin-owned files, which the
-      # write-files module creates as root.
+      # Anything created under admin's home as root belongs to admin.
       chown -R admin:admin /home/admin
       chmod 0700 /home/admin
+#% if docker
+
+      # The rootless Docker daemon runs as kasa-docker, never as admin. A
+      # container that escapes reaches the daemon's uid, and admin has
+      # passwordless sudo: running the daemon as admin made container root
+      # host root. kasa-docker has no sudo rule, no supplementary group, no
+      # password and no login shell; operators reach it with sudo -u from
+      # admin. The uid is fixed so firewall rules and file ownership mean the
+      # same on every clone. Created here rather than in bootcmd: useradd hands
+      # the next account max(uid)+1, so creating 1100 before cloud-init creates
+      # admin would push admin to 1101.
+      # Each guarded on its own: a boot cut off between the two must not make
+      # the documented rerun fail on a group that already exists.
+      getent group kasa-docker >/dev/null ||
+        /usr/sbin/groupadd --gid 1100 kasa-docker
+      if ! getent passwd kasa-docker >/dev/null; then
+        /usr/sbin/useradd \
+          --uid 1100 \
+          --gid kasa-docker \
+          --home-dir /home/kasa-docker \
+          --create-home \
+          --shell /usr/sbin/nologin \
+          --comment "KASA rootless Docker daemon" \
+          kasa-docker
+      fi
+      [ "$(id -u kasa-docker)" = 1100 ] || {
+        echo "kasa-docker uid is $(id -u kasa-docker), expected 1100" >&2
+        on_error 1 "$LINENO"
+      }
+      [ "$(id -g kasa-docker)" = 1100 ] || {
+        echo "kasa-docker gid is $(id -g kasa-docker), expected 1100" >&2
+        on_error 1 "$LINENO"
+      }
+      [ "$(id -nG kasa-docker)" = kasa-docker ] || {
+        echo "kasa-docker must belong to no supplementary group: $(id -nG kasa-docker)" >&2
+        on_error 1 "$LINENO"
+      }
+      [ "$(getent passwd kasa-docker | cut -d: -f7)" = /usr/sbin/nologin ] || {
+        echo "kasa-docker must have no login shell" >&2
+        on_error 1 "$LINENO"
+      }
+      [ "$(passwd -S kasa-docker | awk '{print $2}')" = L ] || {
+        echo "kasa-docker password is not locked" >&2
+        on_error 1 "$LINENO"
+      }
+      # Captured, not piped: the check is the message, and under pipefail a
+      # non-zero exit from sudo -l would read as the failure it looks for.
+      docker_sudo="$(sudo -n -l -U kasa-docker 2>&1 || true)"
+      case "$docker_sudo" in
+        *"is not allowed to run sudo"*) ;;
+        *)
+          echo "kasa-docker must have no sudo rule: $docker_sudo" >&2
+          on_error 1 "$LINENO"
+          ;;
+      esac
+      [ "$(getent passwd kasa-docker | cut -d: -f6)" = /home/kasa-docker ] || {
+        echo "kasa-docker home is $(getent passwd kasa-docker | cut -d: -f6), expected /home/kasa-docker" >&2
+        on_error 1 "$LINENO"
+      }
+      # Before anything below changes the data-root or the subordinate ranges:
+      # an admin that still lingers is an unmigrated guest whose daemon that
+      # would break.
+      [ ! -e /var/lib/systemd/linger/admin ] || {
+        echo "admin must not linger; only kasa-docker runs user services" >&2
+        on_error 1 "$LINENO"
+      }
+      # Not recursive, and nothing under the home is written as root: on a
+      # rerun the account owns that tree, and root following a link it planted
+      # is the escape this account exists to contain. The account installs its
+      # own daemon.json.
+      chown kasa-docker:kasa-docker /home/kasa-docker
+      chmod 0700 /home/kasa-docker
+      runuser -u kasa-docker -- install -D -m 0600 /etc/kasa-docker/daemon.json \
+        /home/kasa-docker/.config/docker/daemon.json
+#% endif
 
       # Reachability gate. A host needs at least one way to authenticate an operator,
       # or this boot has produced a VM nobody can enter -- so failing here is the point,
@@ -1393,50 +1470,51 @@ write_files:
         }
       done
 
-      # Do not trust the cloud image's subordinate ID defaults.
-      admin_uid="$(id -u admin)"
-      grep -q '^admin:' /etc/subuid || usermod --add-subuids 100000-165535 admin
-      grep -q '^admin:' /etc/subgid || usermod --add-subgids 100000-165535 admin
-      grep -q '^admin:' /etc/subuid || {
-        echo "admin has no subordinate UID range" >&2
-        on_error 1 "$LINENO"
-      }
-      grep -q '^admin:' /etc/subgid || {
-        echo "admin has no subordinate GID range" >&2
-        on_error 1 "$LINENO"
-      }
+      # Subordinate ID ranges. kasa-docker owns 100000:65536 and nothing else
+      # does: admin loses the range the image or useradd gave it, so admin can
+      # no longer start a rootless daemon over the same host uids. Rewritten
+      # rather than appended, so a rerun converges on exactly one line.
+      docker_uid="$(id -u kasa-docker)"
+      sed -i -e '/^admin:/d' -e '/^kasa-docker:/d' /etc/subuid /etc/subgid
+      usermod --add-subuids 100000-165535 --add-subgids 100000-165535 kasa-docker
+      for subid_file in /etc/subuid /etc/subgid; do
+        [ "$(cat "$subid_file")" = kasa-docker:100000:65536 ] || {
+          echo "$subid_file must hold exactly kasa-docker:100000:65536" >&2
+          on_error 1 "$LINENO"
+        }
+      done
 
       # Lingering starts the user manager at boot with no login session, which
       # is what lets the rootless daemon come up on a clone nobody logs into.
-      loginctl enable-linger admin
-      [ -f "/var/lib/systemd/linger/admin" ] || {
-        echo "lingering was not enabled for admin" >&2
+      loginctl enable-linger kasa-docker
+      [ -f "/var/lib/systemd/linger/kasa-docker" ] || {
+        echo "lingering was not enabled for kasa-docker" >&2
         on_error 1 "$LINENO"
       }
-      systemctl start "user@${admin_uid}.service"
+      systemctl start "user@${docker_uid}.service"
       for _ in $(seq 1 30); do
-        if systemctl is-active --quiet "user@${admin_uid}.service" && \
-          [ -S "/run/user/${admin_uid}/bus" ]; then
+        if systemctl is-active --quiet "user@${docker_uid}.service" && \
+          [ -S "/run/user/${docker_uid}/bus" ]; then
           break
         fi
         sleep 1
       done
-      systemctl is-active --quiet "user@${admin_uid}.service" || {
-        echo "user manager for admin did not start" >&2
+      systemctl is-active --quiet "user@${docker_uid}.service" || {
+        echo "user manager for kasa-docker did not start" >&2
         on_error 1 "$LINENO"
       }
-      [ -S "/run/user/${admin_uid}/bus" ] || {
-        echo "user session bus is missing for admin" >&2
+      [ -S "/run/user/${docker_uid}/bus" ] || {
+        echo "user session bus is missing for kasa-docker" >&2
         on_error 1 "$LINENO"
       }
 
       # runuser rather than machinectl shell: machinectl does not propagate the
       # command's exit status, so a failed install would look like a success.
       # The two env vars are what a login session would otherwise provide.
-      admin_env=(
-        "XDG_RUNTIME_DIR=/run/user/${admin_uid}"
-        "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${admin_uid}/bus"
-        "DOCKER_HOST=unix:///run/user/${admin_uid}/docker.sock"
+      docker_env=(
+        "XDG_RUNTIME_DIR=/run/user/${docker_uid}"
+        "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${docker_uid}/bus"
+        "DOCKER_HOST=unix:///run/user/${docker_uid}/docker.sock"
         "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
       )
       [ "$(/usr/sbin/sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1 ] || {
@@ -1465,29 +1543,29 @@ write_files:
         echo "nf_tables kernel module did not load" >&2
         on_error 1 "$LINENO"
       }
-      runuser -u admin -- env "${admin_env[@]}" \
+      runuser -u kasa-docker -- env "${docker_env[@]}" \
         /usr/bin/dockerd-rootless-setuptool.sh install --force
 
-      runuser -u admin -- env "${admin_env[@]}" \
+      runuser -u kasa-docker -- env "${docker_env[@]}" \
         systemctl --user is-enabled --quiet docker.service || {
-        echo "rootless docker.service is not enabled for admin" >&2
+        echo "rootless docker.service is not enabled for kasa-docker" >&2
         on_error 1 "$LINENO"
       }
-      runuser -u admin -- env "${admin_env[@]}" \
+      runuser -u kasa-docker -- env "${docker_env[@]}" \
         systemctl --user is-active --quiet docker.service || {
-        echo "rootless docker.service is not running for admin" >&2
+        echo "rootless docker.service is not running for kasa-docker" >&2
         on_error 1 "$LINENO"
       }
 
       docker_root="$(
-        runuser -u admin -- env "${admin_env[@]}" \
+        runuser -u kasa-docker -- env "${docker_env[@]}" \
           timeout 60 docker info --format '{{.DockerRootDir}}'
       )"
       [ "$docker_root" = /mnt/appdata/docker ] || {
         echo "Docker data-root is $docker_root, expected /mnt/appdata/docker" >&2
         on_error 1 "$LINENO"
       }
-      runuser -u admin -- env "${admin_env[@]}" \
+      runuser -u kasa-docker -- env "${docker_env[@]}" \
         timeout 60 docker info --format '{{.SecurityOptions}}' | grep -q rootless || {
         echo "Docker is not running in rootless mode" >&2
         on_error 1 "$LINENO"
@@ -1576,6 +1654,9 @@ packages:
   - sudo
   - unattended-upgrades
 #% if docker
+  # Ansible runs without pipelining, so becoming the unprivileged
+  # kasa-docker account hands it module files with setfacl.
+  - acl
   - containerd.io
   - dbus-user-session
   - docker-buildx-plugin
