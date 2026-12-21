@@ -904,16 +904,15 @@ def validate_remote_syslog(
     """
     name = profile.name
     files = files_by_path(document)
+    finalize = files.get("/usr/local/sbin/cloud-init-finalize", {}).get("content", "")
 
     if not profile.remote_syslog:
         for path in REMOTE_SYSLOG_PATHS:
             if path in files:
                 report(name, f"local logging profile must not include {path}")
-        finalize = files.get("/usr/local/sbin/cloud-init-finalize", {}).get(
-            "content", ""
-        )
         for forbidden in (
             "systemctl restart systemd-journald.service",
+            PERSISTED_JOURNAL_REMOVAL,
             "/run/rsyslog/imjournal.state",
             "remote syslog forwarding smoke test",
             "openssl s_client",
@@ -939,6 +938,20 @@ def validate_remote_syslog(
     mask = files.get(JOURNALD_SYSLOG_MASK, {}).get("content", "")
     if not re.search(r"(?m)^ForwardToSyslog=no$", mask):
         report(name, f"{JOURNALD_SYSLOG_MASK} must mask the packaged ForwardToSyslog=yes")
+
+    # Every pinned image persisted its first boot's journal before Storage=volatile took
+    # effect. Removing it only after journald restarts volatile keeps it from coming back.
+    body = strip_comments(finalize)
+    restart = body.find("systemctl restart systemd-journald.service")
+    removal = body.find(PERSISTED_JOURNAL_REMOVAL)
+    if removal < 0:
+        report(name, "remote logging must remove the persisted /var/log/journal")
+    elif restart < 0 or removal < restart:
+        report(
+            name,
+            "remote logging must remove /var/log/journal after journald restarts "
+            "on Storage=volatile",
+        )
 
     if load_release(release).os == "ubuntu":
         tmpfiles = files.get("/etc/tmpfiles.d/60-kasa-rsyslog.conf", {}).get(
