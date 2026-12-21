@@ -973,6 +973,12 @@ if grep -RqsE '^[[:space:]]*\$AddUnixListenSocket[[:space:]]+' /etc/rsyslog.d; t
 fi
 
 systemctl restart systemd-journald.service
+# The container booted with Debian's persistent journal, so everything up to this restart
+# is on disk in /var/log/journal (8 MiB, about 1,500 lines, on CTs 9570 and 9571 on hv1,
+# 2026-12-21). Storage=volatile only stops new writes. The collector is the only durable
+# copy, so remove it once journald has stopped writing there. A re-run finds nothing new.
+rm -rf --one-file-system /var/log/journal
+[ ! -e /var/log/journal ] || fail "/var/log/journal is still present after removal"
 #% endif
 
 /usr/sbin/rsyslogd -N1

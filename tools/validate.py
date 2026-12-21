@@ -117,6 +117,8 @@ APPDATA_PATHS = (
 # ForwardToSyslog=yes. It sorts after 60-remote-syslog.conf and wins, so a remote profile
 # masks it with a file of the same name in /etc.
 JOURNALD_SYSLOG_MASK = "/etc/systemd/journald.conf.d/syslog.conf"
+# Remote-syslog profiles delete the journal the guest persisted before it went volatile.
+PERSISTED_JOURNAL_REMOVAL = "rm -rf --one-file-system /var/log/journal"
 
 REMOTE_SYSLOG_PATHS = (
     "/etc/systemd/journald.conf.d/60-remote-syslog.conf",
@@ -998,7 +1000,7 @@ def validate_remote_syslog(
         body = strip_comments(entry.get("content", ""))
         # Removing an image's persisted journal keeps logging volatile; only that exact line is
         # exempt, so any other use of the path still fails.
-        body = re.sub(r"^\s*rm -rf --one-file-system /var/log/journal\s*$", "", body, flags=re.MULTILINE)
+        body = re.sub(rf"^\s*{re.escape(PERSISTED_JOURNAL_REMOVAL)}\s*$", "", body, flags=re.MULTILINE)
         for forbidden in ("/var/spool/", "/var/log/journal"):
             if forbidden in body:
                 report(
@@ -1864,6 +1866,8 @@ def validate_lxc_logging(profile: Profile, bootstrap: str) -> None:
             report(name, "a local-logging LXC profile must not make the journal volatile")
         if "openssl s_client" in body or "/dev/tcp/" in body:
             report(name, "a local-logging LXC profile must not probe a collector")
+        if "/var/log/journal" in body:
+            report(name, "a local-logging LXC profile must not touch its durable journal")
         return
 
     if not remote:
@@ -1907,6 +1911,19 @@ def validate_lxc_logging(profile: Profile, bootstrap: str) -> None:
         report(name, "a remote-syslog LXC profile must keep fail2ban state under /run")
     if not re.search(r"(?mi)^\s*logtarget\s*=\s*SYSTEMD-JOURNAL", fail2ban_local):
         report(name, "a remote-syslog LXC profile must send fail2ban logs to the journal")
+
+    # The journal persisted on disk until the bootstrap made it volatile. Removing it only
+    # after journald restarts on Storage=volatile is what keeps journald from recreating it.
+    restart = body.find("systemctl restart systemd-journald.service")
+    removal = body.find(PERSISTED_JOURNAL_REMOVAL)
+    if removal < 0:
+        report(name, "a remote-syslog LXC profile must remove its persisted /var/log/journal")
+    elif restart < 0 or removal < restart:
+        report(
+            name,
+            "a remote-syslog LXC profile must remove /var/log/journal after journald "
+            "restarts on Storage=volatile",
+        )
 
     validate_syslog_tls_probe(name, body)
 
