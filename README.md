@@ -737,7 +737,6 @@ removing the container and image afterwards. It is **off by default** on purpose
 it pulls and executes an image from a public registry and needs working DNS, and
 neither belongs in the critical path of provisioning a container.
 `--smoke-image REF` chooses the image, so it can be pinned by digest.
-`docs/lxc-runtime-test.md` runs it deliberately as an acceptance gate.
 
 Provenance lands in `/etc/kasa-lxc-release`:
 
