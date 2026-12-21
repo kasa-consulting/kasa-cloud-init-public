@@ -1579,6 +1579,12 @@ write_files:
         's/^[[:space:]]*module\(load="imuxsock".*$/# disabled: using imjournal/; s/^[[:space:]]*module\(load="imklog".*$/# disabled: using imjournal/' \
         /etc/rsyslog.conf
       systemctl restart systemd-journald.service
+      # Resolute's image ships /var/log/journal too, so this first boot's journal persisted
+      # there and Storage=volatile only stops new writes. imjournal keeps its cursor in /run,
+      # so after a reboot it replayed those files, hit its rate limit and dropped the new
+      # boot's own messages (measured 2026-12-21 on hv1: candidates 9748 and 9749 delivered
+      # their first-boot markers and nothing from after the reboot). Remove them once.
+      rm -rf --one-file-system /var/log/journal
 #% endif
       /usr/sbin/rsyslogd -N1
       systemctl enable rsyslog.service
