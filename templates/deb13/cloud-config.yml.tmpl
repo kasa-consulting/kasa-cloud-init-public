@@ -1531,6 +1531,12 @@ write_files:
         's/^[[:space:]]*module\(load="imuxsock".*$/# disabled: using imjournal/; s/^[[:space:]]*module\(load="imklog".*$/# disabled: using imjournal/' \
         /etc/rsyslog.conf
       systemctl restart systemd-journald.service
+      # Trixie's image ships /var/log/journal too, so this first boot's journal persisted
+      # there (8 MiB, about 1,500 lines up to this restart) and Storage=volatile only stops
+      # new writes. Measured 2026-12-21 on a clone of hv1 template 9001 (VM 9580 on hv4).
+      # The collector is the only durable copy, and imjournal would replay those files after
+      # a reboot as it did on Noble and Resolute. Remove them once.
+      rm -rf --one-file-system /var/log/journal
 #% endif
       /usr/sbin/rsyslogd -N1
       systemctl enable rsyslog.service
