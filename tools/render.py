@@ -69,10 +69,11 @@ BUILD_KEYS = {
 # key takes the default below instead of failing the build. Unknown keys are
 # still rejected and every value is validated as strictly as a required one.
 # LXC_DOCKER_FEATURES -> the `pct --features` a Docker profile's container is created with.
-# keyctl,nesting is the original set. nesting alone: measured 2026-12-17 on hv1 (Docker 29,
-# containerd snapshotter), AppArmor denies the overlay mount without nesting and keyctl is not
-# needed (operator decision 2026-12-17: nesting=1, no keyctl). none: no features at all
-# (operator decision 2026-12-16), for a service proved to run without them.
+# nesting is the default: measured 2026-12-17 on hv1 (Docker 29, containerd snapshotter),
+# AppArmor denies the overlay mount without nesting and keyctl is not needed (operator decision
+# 2026-12-17: nesting=1, no keyctl). keyctl,nesting is the original set, for rebuilding a
+# container created with it. none: no features at all (operator decision 2026-12-16), for a
+# service proved to run without them.
 DOCKER_FEATURE_SETS = {
     "keyctl,nesting": ("keyctl=1", "nesting=1"),
     "nesting": ("nesting=1",),
@@ -93,9 +94,8 @@ LXC_KEY_DEFAULTS = {
     "LXC_CPU": "2",
     "LXC_MEMORY": "2048",
     "LXC_SWAP": "512",
-    # What a Docker profile's container is created with (DOCKER_FEATURE_SETS). The default
-    # keeps every container built so far unchanged.
-    "LXC_DOCKER_FEATURES": "keyctl,nesting",
+    # What a Docker profile's container is created with (DOCKER_FEATURE_SETS).
+    "LXC_DOCKER_FEATURES": "nesting",
     "LXC_VLAN_TAG": "",
     "LXC_NAMESERVER": "",
 }

@@ -437,9 +437,9 @@ Each profile emits two files:
 | Container | Docker | APPDATA mount | Remote syslog | LXC features |
 | --- | --- | --- | --- | --- |
 | `kasa-deb13-lxc-base-syslog` | No | Yes | Always | none |
-| `kasa-deb13-lxc-docker-syslog` | Yes | Yes | Always | `keyctl=1,nesting=1` |
+| `kasa-deb13-lxc-docker-syslog` | Yes | Yes | Always | `nesting=1` |
 | `kasa-deb13-lxc-base` | No | Yes | No; durable local logs | none |
-| `kasa-deb13-lxc-docker` | Yes | Yes | No; durable local logs | `keyctl=1,nesting=1` |
+| `kasa-deb13-lxc-docker` | Yes | Yes | No; durable local logs | `nesting=1` |
 
 Every container is unprivileged. The bootstrap reads `/proc/self/uid_map` and
 refuses to run if CT root maps to host root, because a privileged container
@@ -483,26 +483,22 @@ aggregates.
 > cannot, and writing them in the guest would look like hardening while
 > changing nothing.
 
-### Why Docker gets two extra features and base does not
+### Why Docker gets an extra feature and base does not
 
-Docker profiles are created with `--features keyctl=1,nesting=1`. That is the
-complete list, and it is per-profile:
-
-- **`keyctl`** lets the daemon use the kernel keyring from inside a user
-  namespace. Without it dockerd fails to start in an unprivileged container.
-- **`nesting`** exposes `procfs` and `sysfs` so the container can run containers
-  of its own.
+Docker profiles are created with `--features nesting=1`, and nothing else. It
+exposes `procfs` and `sysfs` so the container can run containers of its own.
+Measured with Docker 29 (containerd snapshotter) on Proxmox: without `nesting`,
+AppArmor denies the container's overlay mounts and no container can start;
+`keyctl` was not needed.
 
 Base profiles pass **no** `--features` argument at all. Proxmox already defaults
-every feature to off, so writing `keyctl=0,nesting=0` would imply a toggle where
-there is none.
+every feature to off, so writing `nesting=0` would imply a toggle where there is
+none.
 
-A build with `LXC_DOCKER_FEATURES=nesting` grants `nesting=1` alone. Measured
-with Docker 29 (containerd snapshotter) on Proxmox: without `nesting`, AppArmor
-denies the container's overlay mounts and no container can start; `keyctl` was
-not needed.
+A build with `LXC_DOCKER_FEATURES=keyctl,nesting` also grants `keyctl=1`, which
+lets the daemon use the kernel keyring from inside a user namespace.
 
-A build with `LXC_DOCKER_FEATURES=none` drops both from the Docker profiles: their
+A build with `LXC_DOCKER_FEATURES=none` drops `nesting` too: the Docker profiles'
 `pct create` passes no `--features` either. Use it only for a service proved to
 run without them; if the daemon then fails, keep its journal as the evidence for
 adding a feature back.
@@ -715,7 +711,7 @@ independently usable against any already-created container that matches the
 profile's assumptions
 (unprivileged Debian 13, `/mnt/appdata` mounted, an SSH key on root, and
 the features its `LXC_DOCKER_FEATURES` grants for a Docker profile,
-`keyctl=1,nesting=1` by default).
+`nesting=1` by default).
 
 It verifies its own work before exiting non-zero on any problem: services
 enabled for reboot, `/var/log` not on tmpfs, admin's key and permissions, and on

@@ -269,7 +269,7 @@ printf '%s\n' "$mp0_options" | tr ',' '\n' | grep -qx "mp=${APPDATA_MOUNT}" \
 # a user namespace; nesting exposes procfs and sysfs, and lets AppArmor allow the
 # overlay mounts its containers need.
 #% if docker_keyctl
-has_feature keyctl=1 || fail "container $CTID is missing keyctl=1, which Docker needs"
+has_feature keyctl=1 || fail "container $CTID is missing keyctl=1, which this build grants"
 #% endif
 #% if not docker_keyctl
 if has_feature keyctl=1; then
