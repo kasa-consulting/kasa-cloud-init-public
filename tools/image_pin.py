@@ -51,15 +51,6 @@ POLICIES = {
         path=lambda pin: f"/images/cloud/trixie/{pin.build}/{pin.name}",
         checksum_algorithm="sha512",
     ),
-    ("ubuntu", "24.04", "noble"): ImagePolicy(
-        version="24.04",
-        codename="noble",
-        build_re=re.compile(r"\d{8}(?:\.\d+)?"),
-        name_re=re.compile(r"ubuntu-24\.04-server-cloudimg-amd64\.img"),
-        host="cloud-images.ubuntu.com",
-        path=lambda pin: f"/releases/noble/release-{pin.build}/{pin.name}",
-        checksum_algorithm="sha256",
-    ),
     ("ubuntu", "26.04", "resolute"): ImagePolicy(
         version="26.04",
         codename="resolute",

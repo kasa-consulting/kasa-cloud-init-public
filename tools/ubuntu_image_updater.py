@@ -24,10 +24,10 @@ from image_pin import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
-IMAGE_FILE = ROOT / "templates" / "ubuntu24" / "image.yaml"
+IMAGE_FILE = ROOT / "templates" / "ubuntu26" / "image.yaml"
 IMAGE_HOST = "cloud-images.ubuntu.com"
 BUILD_RE = re.compile(r"\d{8}(?:\.\d+)?")
-NAME = "ubuntu-24.04-server-cloudimg-amd64.img"
+NAME = "ubuntu-26.04-server-cloudimg-amd64.img"
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 IMAGE_FILE_HEADER = """\
 # Ubuntu cloud image pin for this release directory.
@@ -51,7 +51,7 @@ def build_key(build: str) -> tuple[int, int]:
 
 
 def image_url(
-    build: str, *, version: str = "24.04", codename: str = "noble"
+    build: str, *, version: str = "26.04", codename: str = "resolute"
 ) -> str:
     build_key(build)
     name = f"ubuntu-{version}-server-cloudimg-amd64.img"

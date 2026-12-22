@@ -61,7 +61,7 @@ body:
     attributes:
       label: Environment
       description: Include the cloud provider or platform, operating system/image, and architecture.
-      placeholder: e.g. AWS EC2, Ubuntu 24.04, x86_64
+      placeholder: e.g. AWS EC2, Ubuntu 26.04, x86_64
     validations:
       required: true
 

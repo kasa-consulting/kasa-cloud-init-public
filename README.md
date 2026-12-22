@@ -1,6 +1,6 @@
 # KASA agent base images
 
-Hardened Debian 13, Ubuntu 24.04 LTS, and Ubuntu 26.04 LTS VM templates for Proxmox. Debian 13 also
+Hardened Debian 13 and Ubuntu 26.04 LTS VM templates for Proxmox. Debian 13 also
 ships LXC bootstraps. They are the base for KASA services and agent hosts. Pick a profile
 to get a locked-down machine that logs either to your remote collector or its
 local disk and, optionally, runs Docker.
@@ -26,10 +26,6 @@ VM, and the partition grows automatically.
 | `kasa-deb13-docker-syslog` | Yes | Yes | Always |
 | `kasa-deb13-base` | No | Yes | No; durable local logs |
 | `kasa-deb13-docker` | Yes | Yes | No; durable local logs |
-| `kasa-ubuntu24-base-syslog` | No | Yes | Always |
-| `kasa-ubuntu24-docker-syslog` | Yes | Yes | Always |
-| `kasa-ubuntu24-base` | No | Yes | No; durable local logs |
-| `kasa-ubuntu24-docker` | Yes | Yes | No; durable local logs |
 | `kasa-ubuntu26-base-syslog` | No | Yes | Always |
 | `kasa-ubuntu26-docker-syslog` | Yes | Yes | Always |
 | `kasa-ubuntu26-base` | No | Yes | No; durable local logs |
@@ -102,10 +98,8 @@ and is set separately.
 
 ```bash
 ./tools/validate.sh --full --release deb13
-./tools/validate.sh --full --release ubuntu24
 ./tools/validate.sh --full --release ubuntu26
 ./tools/build.sh --release deb13
-./tools/build.sh --release ubuntu24
 ./tools/build.sh --release ubuntu26
 ```
 
@@ -138,9 +132,9 @@ bash create-kasa-deb13-docker-syslog.sh
 For durable local logging, use `create-kasa-deb13-base.sh` or
 `create-kasa-deb13-docker.sh` instead.
 
-Ubuntu uses the same names with `ubuntu24` or `ubuntu26` in place of `deb13`.
-Debian occupies `VMID_START +0..3`, Ubuntu 24.04 occupies `+4..7`, and Ubuntu
-26.04 occupies `+8..11`. The build fails if the ranges ever overlap.
+Ubuntu uses the same names with `ubuntu26` in place of `deb13`.
+Debian occupies `VMID_START +0..3` and Ubuntu 26.04 occupies `+8..11`; `+4..7`
+is unused. The build fails if the ranges ever overlap.
 
 Every release builds the same virtual hardware.
 
@@ -200,7 +194,7 @@ rebuilding. The script reports this case explicitly rather than half-completing.
 | `tools/.env` | Your local settings, copied from `tools/env.example`. Gitignored. **Create this first.** |
 | `templates/profiles.yaml` | Which profiles get built, and their flags. One manifest drives both VMs and containers. |
 | `templates/deb13/` | The cloud-config template, the LXC bootstrap template, the Debian image pin, and the container template pin. |
-| `templates/ubuntu24/` and `templates/ubuntu26/` | Ubuntu cloud-config templates and immutable Canonical image pins. Ubuntu is VM-only. |
+| `templates/ubuntu26/` | The Ubuntu cloud-config template and immutable Canonical image pin. Ubuntu is VM-only. |
 | `templates/proxmox-create.sh.tmpl` | The `qm create` script emitted per VM template. |
 | `templates/proxmox-lxc-create.sh.tmpl` | The `pct create` script emitted per container profile. |
 | `tools/build.sh` | Build command. The only thing that writes artifacts. |
@@ -215,8 +209,8 @@ rebuilding. The script reports this case explicitly rather than half-completing.
   build and SHA512, and `lxc-template.yaml`, pinning its container template.
   The container pin carries no checksum: container templates come from Proxmox's
   signed appliance catalogue, so `pveam` already owns that trust path.
-- Each Ubuntu directory holds a separate cloud-config and the official Canonical
-  amd64 server image pinned by versioned URL and SHA256. The templates stay
+- `templates/ubuntu26/` holds a separate cloud-config and the official Canonical
+  amd64 server image pinned by versioned URL and SHA256. The template stays
   separate because Ubuntu's AppArmor, package, sysctl, and systemd behavior differs.
 
 
@@ -240,7 +234,7 @@ BUILT_AT=2026-08-05T20:14:03+00:00
 Image pins use one schema with OS identity, immutable build, exact filename,
 official HTTPS URL, checksum algorithm, and digest. Debian 13 uses a versioned
 GenericCloud qcow2 from `cloud.debian.org` with SHA512. Ubuntu uses Canonical's
-versioned Noble or Resolute amd64 server `.img` from
+versioned Resolute amd64 server `.img` from
 `cloud-images.ubuntu.com` with SHA256. The shared Proxmox script selects the
 declared checksum command from a fixed allowlist and verifies cached images too.
 
@@ -360,9 +354,9 @@ fails if it finds one.
 
 Docker packages come from the matching official repository. Debian uses
 `download.docker.com/linux/debian` with suite `trixie`; Ubuntu uses
-`download.docker.com/linux/ubuntu` with the matching `noble` or `resolute`
-suite. Ubuntu installs and loads the packaged `/etc/apparmor.d/rootlesskit`
-AppArmor profile while leaving the system-wide unprivileged-user-namespace
+`download.docker.com/linux/ubuntu` with suite `resolute`. Ubuntu installs and
+loads the packaged `/etc/apparmor.d/rootlesskit` AppArmor profile while leaving
+the system-wide unprivileged-user-namespace
 restriction enabled.
 
 Ubuntu also runs rsyslog as the `syslog` account under AppArmor. Remote-logging
