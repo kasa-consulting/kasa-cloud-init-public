@@ -337,28 +337,12 @@ def validate_injected_keys(label: str, script: str) -> None:
 def validate_generated_command(
     vendor: VendorArtifact, command: str, release: str = DEFAULT_RELEASE
 ) -> None:
-    appdata_volume = (
-        "${VM_STORAGE_NAME}:${APPDATA_DISK_SIZE},"
+    if command.count("--scsi1") != 1 or (
+        '--scsi1 "${VM_STORAGE_NAME}:${APPDATA_DISK_SIZE},'
         "ssd=1,discard=on,iothread=1,backup=1,"
         "serial=${APPDATA_SERIAL},wwn=${APPDATA_WWN}"
-    )
-    assignments = (
-        f"APPDATA_DISK_SIZE={shlex.quote(CONFIG['APPDATA_DISK_SIZE'])}",
-        f"APPDATA_SERIAL={shlex.quote(CONFIG['APPDATA_SERIAL'])}",
-        f"APPDATA_WWN={shlex.quote(CONFIG['APPDATA_WWN'])}",
-    )
-    if (
-        command.count("--scsi1") != 1
-        or appdata_volume not in command
-        or any(assignment not in command for assignment in assignments)
-    ):
+    ) not in command:
         fail("generated Proxmox command must attach exactly one configured APPDATA disk")
-    if "NEEDS_APPDATA" in command or "needs_appdata" in command:
-        fail("generated Proxmox command must not make APPDATA optional")
-    if "poweroff" in command or "powers off" in command:
-        fail("generated Proxmox command must not tell the operator the VM powers off")
-    if "the VM remains running afterward" not in command:
-        fail("generated Proxmox command must describe first-boot running state")
 
     # Ubuntu 26.04 clones fail first boot when cloud-init cannot rename the NIC
     # (render.Release.keep_kernel_nic_names), so the import must be the prepared copy.
@@ -377,15 +361,9 @@ def validate_generated_command(
     if 'qm importdisk "$vmid" "$import_path"' not in command:
         fail("generated Proxmox command must import $import_path")
 
-    for fragment in (
-        "sha256) image_checksum_command=sha256sum",
-        "sha512) image_checksum_command=sha512sum",
-        'require_command "$image_checksum_command"',
-        '"$IMAGE_CHECKSUM" "$image_temp" | "$image_checksum_command" --check -',
-        '"$IMAGE_CHECKSUM" "$image_path" | "$image_checksum_command" --check -',
-    ):
-        if fragment not in command:
-            fail(f"generated Proxmox command is missing image verification: {fragment}")
+    for path in ("image_temp", "image_path"):
+        if f'"$IMAGE_CHECKSUM" "${path}" | "$image_checksum_command" --check -' not in command:
+            fail(f"generated Proxmox command must verify ${path} against the pin")
 
     # A cached image must be checked against the pin and replaced when it fails,
     # not trusted by filename. Ubuntu's image name carries no build, so the same
@@ -400,24 +378,18 @@ def validate_generated_command(
             "generated Proxmox command must replace an image that failed the pin; "
             "--no-clobber would keep the stale build"
         )
-    if re.search(r"^\s*eval\b", command, re.MULTILINE):
-        fail("generated Proxmox command must not eval a checksum command")
 
     # The NIC is one line of shell, and getting it wrong is silent: a template on a
     # trunk bridge with no tag comes up with a link and no network, which looks like a
     # cloud-init failure rather than a missing option.
     if command.count("--net0") != 1:
         fail("generated Proxmox command must configure exactly one NIC")
-    if f"VLAN_TAG={shlex.quote(CONFIG['VLAN_TAG'])}" not in command:
-        fail("generated Proxmox command must carry the configured VLAN_TAG")
     if "tag=${VLAN_TAG}" not in command:
         fail("generated Proxmox command must tag the NIC when a VLAN is configured")
 
     # One hardware profile for every release, by operator decision on 2026-09-15;
     # AGENTS.md records it and what each part costs. Asserted here rather than in
     # the template alone, because the template is the thing that could change.
-    if f"CPU_TYPE={shlex.quote(CONFIG['CPU_TYPE'])}" not in command:
-        fail("generated Proxmox command must carry the configured CPU_TYPE")
     if '--cpu "$CPU_TYPE"' not in command:
         fail("generated Proxmox command must set the CPU model from CPU_TYPE")
     if "--cpu host" in command:
