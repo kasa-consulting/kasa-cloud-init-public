@@ -6,8 +6,8 @@
 os: debian
 version: "13"
 codename: trixie
-build: "20261116-2664"
-name: debian-13-genericcloud-amd64-20261116-2664.qcow2
-url: https://cloud.debian.org/images/cloud/trixie/20261116-2664/debian-13-genericcloud-amd64-20261116-2664.qcow2
+build: "20261217-2695"
+name: debian-13-genericcloud-amd64-20261217-2695.qcow2
+url: https://cloud.debian.org/images/cloud/trixie/20261217-2695/debian-13-genericcloud-amd64-20261217-2695.qcow2
 checksum_algorithm: sha512
-checksum: 37cb32b320820417eb04b335afcf489bfb4cecce4a957190d09cb2bffbe02b56a1cadd62d78c6ead92aa7839d5ea65e4260f994bbb4b54490df59fdf11ee1d97
+checksum: 95353a3ba8480eb3560ccbb6cff82738d9d0fb066cc30fff9ce8d6978468f8cb82d5b935b8f150d3f481f33dba62be6b2236e7a79111e33569762269867a2e42
