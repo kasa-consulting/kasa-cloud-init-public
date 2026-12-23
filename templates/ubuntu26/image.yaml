@@ -6,8 +6,8 @@
 os: ubuntu
 version: "26.04"
 codename: resolute
-build: "20261108"
+build: "20261212"
 name: ubuntu-26.04-server-cloudimg-amd64.img
-url: https://cloud-images.ubuntu.com/releases/resolute/release-20261108/ubuntu-26.04-server-cloudimg-amd64.img
+url: https://cloud-images.ubuntu.com/releases/resolute/release-20261212/ubuntu-26.04-server-cloudimg-amd64.img
 checksum_algorithm: sha256
-checksum: 7b90593f5532b49b7e3fe3d2743f0d1f0d822e5b07cebcd8e00c0df8069ecab9
+checksum: 3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0
