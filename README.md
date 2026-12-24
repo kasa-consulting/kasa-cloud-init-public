@@ -314,9 +314,10 @@ or only for rootless Docker. See
 | User | `admin`, key-only, password locked, `NOPASSWD` sudo, in `adm` and `sudo` | `qm create --ciuser --sshkeys`, verified in `cloud-init-finalize` |
 | Hostname | From the Proxmox VM name, including after cloning and renaming | Proxmox-generated user-data |
 | SSH | Public key only for `admin`; no root; optional exact source restriction from `SSH_ALLOW_USERS` in `tools/.env`; `MaxAuthTries 3`; `LoginGraceTime 30s` | `/etc/ssh/sshd_config.d/99-harden.conf` |
+| SSH key exchange | Hybrid post-quantum (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`), then Curve25519. A client that offers only NIST ECDH or finite-field Diffie-Hellman cannot connect. The list is `templates/sshd-kex.conf`; the ownership comment in it, as in the update files below, refers to KASA's own configuration management | `/etc/ssh/sshd_config.d/40-kasa-kex.conf` |
 | fail2ban | Aggressive `sshd` jail, escalating 30m bans, nftables actions | `/etc/fail2ban/jail.local` |
 | Kernel | Restricted kptr and ptrace, unprivileged BPF off, redirects off, strict `rp_filter = 1`, SYN cookies | `/etc/sysctl.d/60-hardening.conf` |
-| Updates | Distribution unattended-upgrades policy, enabled daily with no automatic reboot | `/etc/apt/apt.conf.d/20auto-upgrades`, `/etc/apt/apt.conf.d/99-kasa-no-auto-reboot` |
+| Updates | The distribution's unattended-upgrades origins, daily, never a reboot, logged to syslog. Installs stop while `/etc/kasa/unattended-upgrades.hold` exists | `/etc/apt/apt.conf.d/20auto-upgrades`, `/etc/apt/apt.conf.d/60-kasa-unattended-upgrades`, `/etc/apt/apt.conf.d/99-kasa-no-auto-reboot`, `/etc/systemd/system/apt-daily-upgrade.service.d/kasa-hold.conf` |
 | Swap | Debian: zram only, `min(ram / 2, 512)` with zstd and `vm.swappiness = 100`; Ubuntu: none | Debian: `/etc/systemd/zram-generator.conf` |
 | Disk | Root grows on first boot, `fstrim.timer` enabled | cloud-init `growpart` |
 | Remote syslog | Volatile journal forwarded to `SYSLOG_SERVER:SYSLOG_PORT` over authenticated TLS, memory-only queue | `/etc/rsyslog.d/01-remote.conf` |

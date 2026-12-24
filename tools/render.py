@@ -18,6 +18,15 @@ from image_pin import ImagePinError, load_image_pin
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "templates"
 DOCKER_KEY = ROOT / "assets" / "docker-release.asc"
+# Files every template writes that a kasa-ansible baseline role also manages on existing hosts.
+# The role owns each one; these copies hold the bytes it renders for a guest, so a new guest
+# starts with them. tests/test_kasa_ansible_files.py guards the copies.
+KASA_ANSIBLE_FILES = {
+    "@@SSHD_KEX_CONF@@": TEMPLATES / "sshd-kex.conf",
+    "@@APT_NO_AUTO_REBOOT_CONF@@": TEMPLATES / "apt-no-auto-reboot.conf",
+    "@@APT_UNATTENDED_UPGRADES_CONF@@": TEMPLATES / "apt-unattended-upgrades.conf",
+    "@@APT_UPGRADE_HOLD_CONF@@": TEMPLATES / "apt-upgrade-hold.conf",
+}
 PROFILE_MANIFEST = TEMPLATES / "profiles.yaml"
 LOCAL_CONFIG = ROOT / "tools" / ".env"
 EXAMPLE_CONFIG = ROOT / "tools" / "env.example"
@@ -920,6 +929,7 @@ def render(profile: Profile, release: str = DEFAULT_RELEASE, **extra: str) -> st
         "@@APPDATA_WWN@@": SITE["APPDATA_WWN"],
         "@@APPDATA_SERIAL@@": SITE["APPDATA_SERIAL"],
         "@@SSH_ALLOW_USERS_DIRECTIVE@@": _ssh_allow_users_directive(),
+        **_kasa_ansible_files(),
         "@@SSH_USER_CA_PUBLIC_KEY@@": CONFIG["SSH_USER_CA_PUBLIC_KEY"],
         "@@KASA_ROOT_CA_PEM@@": ROOT_CA_PEM,
         "@@DOCKER_GPG_KEY@@": DOCKER_KEY.read_text(encoding="utf-8"),
@@ -930,6 +940,12 @@ def render(profile: Profile, release: str = DEFAULT_RELEASE, **extra: str) -> st
         profile_flags(profile),
         replacements,
     )
+
+
+def _kasa_ansible_files() -> dict[str, str]:
+    return {
+        marker: path.read_text(encoding="utf-8") for marker, path in KASA_ANSIBLE_FILES.items()
+    }
 
 
 def render_lxc(profile: Profile, release: str = DEFAULT_RELEASE, **extra: str) -> str:
@@ -955,6 +971,7 @@ def render_lxc(profile: Profile, release: str = DEFAULT_RELEASE, **extra: str) -
         "@@TIMEZONE@@": SITE["TIMEZONE"],
         "@@APPDATA_MOUNT@@": APPDATA_MOUNT,
         "@@SSH_ALLOW_USERS_DIRECTIVE@@": _ssh_allow_users_directive(),
+        **_kasa_ansible_files(),
         "@@SSH_USER_CA_PUBLIC_KEY@@": CONFIG["SSH_USER_CA_PUBLIC_KEY"],
         "@@KASA_ROOT_CA_PEM@@": ROOT_CA_PEM,
         "@@DOCKER_GPG_KEY@@": DOCKER_KEY.read_text(encoding="utf-8"),

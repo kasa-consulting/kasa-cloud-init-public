@@ -146,6 +146,14 @@ write_files:
       MaxSessions 5
       MaxStartups 10:30:100
 
+  # SSH key exchange: templates/sshd-kex.conf, the same bytes kasa-ansible
+  # roles/kasa_ssh_harden writes. 40- because sshd takes the first KexAlgorithms it reads.
+  - path: /etc/ssh/sshd_config.d/40-kasa-kex.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      @@SSHD_KEX_CONF@@
+
 #% if ssh_user_ca
   # Trust for the KASA SSH user CA, so a host is reachable with a short-lived
   # certificate from its first boot instead of after a configuration run that has to
@@ -254,8 +262,22 @@ write_files:
     owner: root:root
     permissions: "0644"
     content: |
-      // No host reboots itself; a reboot is a deliberate operator act.
-      Unattended-Upgrade::Automatic-Reboot "false";
+      @@APT_NO_AUTO_REBOOT_CONF@@
+
+  # The policy and hold switch kasa-ansible roles/kasa_unattended_upgrades keeps on
+  # existing hosts. The hold: while /etc/kasa/unattended-upgrades.hold exists, the
+  # daily install run is skipped.
+  - path: /etc/apt/apt.conf.d/60-kasa-unattended-upgrades
+    owner: root:root
+    permissions: "0644"
+    content: |
+      @@APT_UNATTENDED_UPGRADES_CONF@@
+
+  - path: /etc/systemd/system/apt-daily-upgrade.service.d/kasa-hold.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      @@APT_UPGRADE_HOLD_CONF@@
 
   - path: /etc/apt/apt.conf.d/80-cloud-init-retries
     owner: root:root
