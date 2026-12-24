@@ -199,6 +199,8 @@ write_files:
   # daemon depends on them. Restricting them breaks Docker on this image.
   # Debian's /usr/lib/sysctl.d/50-default.conf sets rp_filter after lower-sorting
   # files, so this drop-in must sort later for the strict values to be effective.
+  # That file also sets conf.*.rp_filter = 2, which beats all = 1 on eth0, so the
+  # wildcard is needed here too.
   - path: /etc/sysctl.d/60-hardening.conf
     owner: root:root
     permissions: "0644"
@@ -214,6 +216,7 @@ write_files:
       net.ipv4.conf.*.send_redirects = 0
       net.ipv4.conf.all.rp_filter = 1
       net.ipv4.conf.default.rp_filter = 1
+      net.ipv4.conf.*.rp_filter = 1
       net.ipv4.tcp_syncookies = 1
       net.ipv6.conf.all.accept_redirects = 0
       net.ipv6.conf.default.accept_redirects = 0
@@ -227,6 +230,15 @@ write_files:
     content: |
       vm.swappiness = 100
       vm.page-cluster = 0
+
+  # Debian's systemd-resolved answers LLMNR on every interface; nothing here uses it.
+  - path: /etc/systemd/resolved.conf.d/60-kasa-no-llmnr.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Resolve]
+      LLMNR=no
+      MulticastDNS=no
 
   - path: /etc/fail2ban/jail.local
     owner: root:root
@@ -1413,15 +1425,15 @@ write_files:
 
       systemctl daemon-reload
       /usr/lib/systemd/systemd-sysctl
-      for rp_filter_key in \
-        net.ipv4.conf.all.rp_filter \
-        net.ipv4.conf.default.rp_filter; do
-        rp_filter_value="$(/usr/sbin/sysctl -n "$rp_filter_key")"
+      # Every interface, because the kernel uses the higher of all and the interface.
+      for rp_filter_key in /proc/sys/net/ipv4/conf/*/rp_filter; do
+        rp_filter_value="$(cat "$rp_filter_key")"
         [ "$rp_filter_value" = 1 ] || {
           echo "$rp_filter_key is not strict after systemd-sysctl: $rp_filter_value" >&2
           on_error 1 "$LINENO"
         }
       done
+      systemctl restart systemd-resolved.service
       systemctl start dev-zram0.swap
       systemctl is-active --quiet dev-zram0.swap
 

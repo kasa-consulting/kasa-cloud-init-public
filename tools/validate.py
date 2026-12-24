@@ -63,6 +63,7 @@ TEST_SSH_PUBLIC_KEY = (
 STRICT_RP_FILTER_KEYS = (
     "net.ipv4.conf.all.rp_filter",
     "net.ipv4.conf.default.rp_filter",
+    "net.ipv4.conf.*.rp_filter",
 )
 HARDENING_SYSCTL_PATH = "/etc/sysctl.d/60-hardening.conf"
 VENDOR_SYSCTL_BASELINE = "50-default.conf"
@@ -307,6 +308,7 @@ def validate_common(profile: Profile, document: dict) -> None:
         "net.ipv4.conf.*.accept_redirects = 0",
         "net.ipv4.conf.*.send_redirects = 0",
         "net.ipv6.conf.*.accept_redirects = 0",
+        *(f"{key} = 1" for key in STRICT_RP_FILTER_KEYS),
     ):
         if setting not in hardening:
             report(name, f"kernel hardening is missing: {setting}")
@@ -619,8 +621,8 @@ LXC_HOST_OWNED_SYSCTL_PREFIXES = ("kernel.", "fs.", "vm.", "user.")
 
 # For both redirect settings the kernel ORs conf/all with conf/<interface>, so
 # `all = 0` on its own leaves an existing eth0 or docker0 at its default of 1.
-# The wildcard is what reaches those interfaces. rp_filter is deliberately not
-# here: it takes the maximum of all and the interface, so all = 1 is enough.
+# The wildcard is what reaches those interfaces. rp_filter needs one as well
+# (STRICT_RP_FILTER_KEYS): the kernel takes the higher of all and the interface.
 LXC_REQUIRED_WILDCARD_SYSCTLS = (
     "net.ipv4.conf.*.accept_redirects = 0",
     "net.ipv4.conf.*.send_redirects = 0",

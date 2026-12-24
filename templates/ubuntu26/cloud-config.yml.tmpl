@@ -219,7 +219,8 @@ write_files:
   # unprivileged user namespaces through AppArmor.
   # Keep that policy enabled. The Docker packages use Ubuntu's narrow RootlessKit
   # AppArmor profile instead of weakening the restriction for every process.
-  # Ubuntu's vendor sysctl files may set rp_filter, so this drop-in sorts later.
+  # Ubuntu's vendor sysctl files may set rp_filter, so this drop-in sorts later. They set
+  # conf.*.rp_filter = 2, which beats all = 1 on eth0, so the wildcard is needed here too.
   - path: /etc/sysctl.d/60-hardening.conf
     owner: root:root
     permissions: "0644"
@@ -235,10 +236,21 @@ write_files:
       net.ipv4.conf.*.send_redirects = 0
       net.ipv4.conf.all.rp_filter = 1
       net.ipv4.conf.default.rp_filter = 1
+      net.ipv4.conf.*.rp_filter = 1
       net.ipv4.tcp_syncookies = 1
       net.ipv6.conf.all.accept_redirects = 0
       net.ipv6.conf.default.accept_redirects = 0
       net.ipv6.conf.*.accept_redirects = 0
+
+  # Ubuntu 26.04 ships only NTS time servers. Where the network drops their TCP 4460 the
+  # clock never syncs, and chrony's default mode refuses a plain source while an NTS one is
+  # configured. "ignore" allows it; the NTS pools keep their "prefer" and win when reachable.
+  - path: /etc/chrony/conf.d/60-kasa-ntp.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      authselectmode ignore
+      pool ntp.ubuntu.com iburst maxsources 4
 
   - path: /etc/fail2ban/jail.local
     owner: root:root
@@ -470,11 +482,12 @@ write_files:
   # so this creates the data-root with the right owner before the user manager
   # (and therefore the rootless daemon) can start. Ordering a normal service
   # before a user@UID instance is not expressible; this is.
+  # Numeric owner: dracut copies this file into the initrd, which has no kasa-docker.
   - path: /etc/tmpfiles.d/60-appdata-docker.conf
     owner: root:root
     permissions: "0644"
     content: |
-      d /mnt/appdata/docker 0700 kasa-docker kasa-docker -
+      d /mnt/appdata/docker 0700 1100 1100 -
 
   # Rootless Docker cannot load networking modules as kasa-docker. modules-load.d
   # handles later boots; the finalizer loads it explicitly on the build boot
@@ -1434,15 +1447,15 @@ write_files:
 
       systemctl daemon-reload
       /usr/lib/systemd/systemd-sysctl
-      for rp_filter_key in \
-        net.ipv4.conf.all.rp_filter \
-        net.ipv4.conf.default.rp_filter; do
-        rp_filter_value="$(/usr/sbin/sysctl -n "$rp_filter_key")"
+      # Every interface, because the kernel uses the higher of all and the interface.
+      for rp_filter_key in /proc/sys/net/ipv4/conf/*/rp_filter; do
+        rp_filter_value="$(cat "$rp_filter_key")"
         [ "$rp_filter_value" = 1 ] || {
           echo "$rp_filter_key is not strict after systemd-sysctl: $rp_filter_value" >&2
           on_error 1 "$LINENO"
         }
       done
+      systemctl restart chrony.service
       systemctl enable --now qemu-guest-agent.service
       systemctl is-active --quiet qemu-guest-agent.service
 

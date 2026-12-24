@@ -723,7 +723,9 @@ log "per-instance SSH host keys armed for clones of this container"
 # settings the kernel takes the OR of conf/all and conf/<interface>, so setting
 # only all=0 would leave eth0 -- and docker0, created earlier by the daemon --
 # accepting and sending redirects. Any interface created later inherits
-# conf/default, which is why that is set too.
+# conf/default, which is why that is set too. rp_filter needs its wildcard because
+# the kernel takes the higher of conf/all and conf/<interface>, and Debian's
+# 50-default.conf sets every interface to 2 (loose).
 
 install_file /etc/sysctl.d/60-hardening.conf 0644 <<'EOF'
 net.ipv4.conf.all.accept_redirects = 0
@@ -734,6 +736,7 @@ net.ipv4.conf.default.send_redirects = 0
 net.ipv4.conf.*.send_redirects = 0
 net.ipv4.conf.all.rp_filter = 1
 net.ipv4.conf.default.rp_filter = 1
+net.ipv4.conf.*.rp_filter = 1
 net.ipv4.tcp_syncookies = 1
 net.ipv6.conf.all.accept_redirects = 0
 net.ipv6.conf.default.accept_redirects = 0
@@ -783,10 +786,11 @@ for family_dir in /proc/sys/net/ipv4/conf /proc/sys/net/ipv6/conf; do
       [ "$got" = 0 ] || fail \
         "$(basename -- "$(dirname -- "$family_dir")")/$interface/$leaf is $got, expected 0"
     done
+    [ -f "${interface_dir}rp_filter" ] || continue
+    got=$(cat -- "${interface_dir}rp_filter")
+    [ "$got" = 1 ] || fail "ipv4/$interface/rp_filter is $got, expected 1"
   done
 done
-# rp_filter needs no per-interface check: the kernel uses the maximum of
-# conf/all and conf/<interface>, so all=1 already forces strict mode everywhere.
 log "Container-owned sysctls applied and verified, including every interface"
 
 # --- fail2ban ----------------------------------------------------------------
