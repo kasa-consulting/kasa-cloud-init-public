@@ -31,7 +31,7 @@ VM, and the partition grows automatically.
 | `kasa-ubuntu26-base` | No | Yes | No; durable local logs |
 | `kasa-ubuntu26-docker` | Yes | Yes | No; durable local logs |
 
-Things to understand before you use these, both deliberate:
+Things to understand before you use these:
 
 Remote forwarding requires a TLS listener (normally TCP 6514) with a certificate
 trusted by the guest's system CA bundle. `SYSLOG_TLS_NAME` is the exact DNS name
@@ -65,10 +65,9 @@ checks the endpoint at bootstrap; receipt must also be confirmed at the collecto
 > environment. For example, `admin@10.10.10.100 admin@192.168.1.100`. The
 > published default is empty; example addresses are never active authorization.
 
-> `rp_filter` settings use Linux strict mode (`1`), change to `2` if you have multiple
-> NIC's in the VM
-
-> Rootless docker cannot expose ports below 1024
+> `rp_filter` uses Linux strict mode (`1`) on every interface, and the first boot
+> fails if any interface has another value. If a VM needs loose mode (`2`), for
+> example because it has several NICs, change it after the first boot.
 
 ## How to use
 
@@ -176,8 +175,9 @@ not the default either -- a template is cloned onto whichever node has room, and
 a host-model guest can only run on a node like the one that built it.
 
 Each script downloads and verifies its pinned OS image, checks the VM ID is free,
-and creates the template. Boot it once: a successful first boot leaves the VM
-running; a failed bootstrap writes diagnostics to the `~/logs` folder.
+and creates the template. A template is never booted itself. Clone it and start the
+clone: each clone configures itself on its first boot and keeps running; a failed
+bootstrap writes diagnostics to `/home/admin/logs/`.
 Keep the snippets available to Proxmox so the cloud-init drive can be
 regenerated.
 
@@ -212,7 +212,6 @@ rebuilding. The script reports this case explicitly rather than half-completing.
 - `templates/ubuntu26/` holds a separate cloud-config and the official Canonical
   amd64 server image pinned by versioned URL and SHA256. The template stays
   separate because Ubuntu's AppArmor, package, sysctl, and systemd behavior differs.
-
 
 There is deliberately no template versioning. Template names are stable and
 a rebuild replaces the existing template (see [Rebuilding](#rebuilding)).
@@ -331,9 +330,9 @@ Each release's `cloud-config.yml.tmpl` owns its public-safe base;
 `SSH_ALLOW_USERS` in `tools/.env` owns optional private SSH source entries.
 
 The SSH source policy uses OpenSSH's additive
-[`AllowUsers USER@HOST`](https://man.openbsd.org/sshd_config#AllowUsers) matching. The two
-governed `rp_filter` settings use Linux strict mode (`1`), not loose mode (`2`), as defined by
-the [Linux kernel IP sysctl documentation](https://docs.kernel.org/networking/ip-sysctl.html).
+[`AllowUsers USER@HOST`](https://man.openbsd.org/sshd_config#AllowUsers) matching. `rp_filter`
+is set to strict mode (`1`) for `all`, `default` and `*`, as defined by the
+[Linux kernel IP sysctl documentation](https://docs.kernel.org/networking/ip-sysctl.html).
 
 ### Rootless Docker
 
@@ -414,10 +413,11 @@ What you give up with Memory Only:
 - **Reboots lose the journal and the syslog stream.** Files an application wrote
   under `/var/log` itself survive.
 
-Because the collector matters, the first-boot self-test probes it. On
-the template build boot an unreachable collector is a warning, so the template
-is still buildable without one. On a clone it is fatal, because the VM would
-otherwise run blind.
+Because the collector matters, a VM checks the TLS connection to it on its first
+boot. **A failed check is only a warning**, in `/var/log/cloud-init-output.log`, and
+the VM keeps running without sending its logs. So confirm at the collector that
+messages from a new VM arrive. A container is stricter: its bootstrap stops when the
+collector cannot be reached.
 
 ## LXC containers
 
@@ -473,10 +473,10 @@ kernel enables `accept_redirects` for an interface if *either* `conf/all` or
 same or-semantics — so `all = 0` on its own would leave `eth0`, and `docker0`
 created earlier by the daemon, still accepting and sending redirects.
 `conf/default` covers interfaces created later, including the veth pairs Docker
-makes per container. `rp_filter` needs no wildcard because the kernel takes the
-*maximum* of `conf/all` and the interface, so `all = 1` already forces strict
-mode everywhere. The bootstrap verifies every interface, not just the
-aggregates.
+makes per container. `rp_filter` needs the wildcard too: the kernel takes the
+*maximum* of `conf/all` and the interface, and Debian's own
+`50-default.conf` sets every interface to `2`, which beats `all = 1`. The bootstrap
+verifies every interface, not just the aggregates.
 
 > **`kernel.kptr_restrict`, `kernel.yama.ptrace_scope` and
 > `kernel.unprivileged_bpf_disabled` are not set inside the container.** They
@@ -621,10 +621,8 @@ memory-only queue that ends in `stop`, and keep fail2ban's database in `/run`.
 The other two keep Debian's normal durable local logging. `/var/log` is a
 persistent directory on all four.
 
-One difference is deliberate: a container is bootstrapped live, not built as a
-template, so an **unreachable collector aborts the bootstrap** before the journal
-is made volatile. A VM template build only warns, because the template has to be
-buildable without a collector.
+One difference is deliberate: an **unreachable collector aborts the bootstrap**
+before the journal is made volatile. A VM only warns on its first boot.
 
 Proxmox seeds the SSH key you supply into **root's** `authorized_keys`. The
 bootstrap then migrates access to `admin`, in this order:
