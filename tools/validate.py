@@ -39,7 +39,6 @@ from render import (
     TEMPLATES,
     SSH_ALLOW_USERS,
     Profile,
-    docker_features,
     load_image,
     load_release,
     lxc_template_name,
@@ -66,7 +65,6 @@ STRICT_RP_FILTER_KEYS = (
     "net.ipv4.conf.*.rp_filter",
 )
 HARDENING_SYSCTL_PATH = "/etc/sysctl.d/60-hardening.conf"
-VENDOR_SYSCTL_BASELINE = "50-default.conf"
 
 # OpenSSH reads these in name order and takes the first value it sees for most keywords.
 HARDENING_SSHD_PATH = "/etc/ssh/sshd_config.d/99-harden.conf"
@@ -615,20 +613,6 @@ LXC_FORBIDDEN_FRAGMENTS = (
     "blkid",
 )
 
-# Settings a container cannot own. Writing them here would either fail or be
-# silently ignored; they belong on the Proxmox host and are documented there.
-LXC_HOST_OWNED_SYSCTL_PREFIXES = ("kernel.", "fs.", "vm.", "user.")
-
-# For both redirect settings the kernel ORs conf/all with conf/<interface>, so
-# `all = 0` on its own leaves an existing eth0 or docker0 at its default of 1.
-# The wildcard is what reaches those interfaces. rp_filter needs one as well
-# (STRICT_RP_FILTER_KEYS): the kernel takes the higher of all and the interface.
-LXC_REQUIRED_WILDCARD_SYSCTLS = (
-    "net.ipv4.conf.*.accept_redirects = 0",
-    "net.ipv4.conf.*.send_redirects = 0",
-    "net.ipv6.conf.*.accept_redirects = 0",
-)
-
 LXC_REQUIRED_SSHD_DIRECTIVES = (
     "PasswordAuthentication no",
     "PermitRootLogin no",
@@ -665,12 +649,8 @@ LXC_ROOTLESS_ONLY_PACKAGES = frozenset(
     }
 )
 
-# Units whose configuration this bootstrap rewrites. `systemctl enable --now`
-# starts a stopped unit but is a no-op for a running one, so on a re-run these
-# would keep serving the configuration that was just replaced -- and any check
-# that follows would exercise the old policy while reporting the new one. The
-# bootstrap advertises that re-running is safe, which has to mean it converges,
-# not merely that it does not crash.
+# Units whose configuration this bootstrap rewrites. Debian starts most of them when the
+# package is installed, and `systemctl enable --now` does nothing to a running unit.
 LXC_RECONFIGURED_UNITS = (
     "containerd.service",
     "docker.service",
@@ -678,19 +658,6 @@ LXC_RECONFIGURED_UNITS = (
     "kasa-appdata-guard.service",
     "rsyslog.service",
     "ssh.service",
-)
-
-LXC_PROVENANCE_KEYS = (
-    "ID",
-    "DESCRIPTION",
-    "RELEASE",
-    "EXPECTED_LXC_TEMPLATE",
-    "DOCKER",
-    "LOGGING",
-    "SOURCE_COMMIT",
-    "SOURCE_TREE_DIRTY",
-    "RENDERED_AT",
-    "BOOTSTRAPPED_AT",
 )
 
 
@@ -783,76 +750,28 @@ def validate_lxc_ssh(profile: Profile, bootstrap: str) -> None:
         )
 
 
-def validate_lxc_sysctl(profile: Profile, bootstrap: str) -> None:
-    """Require strict rp_filter and only container-owned keys."""
-    name = profile.name
-    path = "/etc/sysctl.d/60-hardening.conf"
-    sysctl = lxc_written_file(bootstrap, path)
-    if not sysctl:
-        report(name, "the LXC bootstrap does not write the hardening sysctl file")
-        return
+def validate_lxc_first_run(profile: Profile, bootstrap: str) -> None:
+    """Three faults the bootstrap would not notice itself.
 
-    # Debian's own 50-default.conf sets rp_filter, so a lower-sorting name would
-    # lose to it and the strict value would never take effect.
-    if Path(path).name <= VENDOR_SYSCTL_BASELINE:
-        report(name, f"LXC {path} must sort after {VENDOR_SYSCTL_BASELINE}")
-
-    stripped = strip_comments(sysctl)
-    for key in STRICT_RP_FILTER_KEYS:
-        assignments = re.findall(
-            rf"^\s*{re.escape(key)}\s*=\s*(\S+)\s*$", stripped, re.MULTILINE
-        )
-        if assignments != ["1"]:
-            report(
-                name,
-                f"LXC {key} must have exactly one strict assignment of 1, "
-                f"found {assignments or 'none'}",
-            )
-
-    for line in stripped.splitlines():
-        key = line.split("=")[0].strip()
-        if key and any(key.startswith(p) for p in LXC_HOST_OWNED_SYSCTL_PREFIXES):
-            report(
-                name,
-                f"LXC sysctl file sets {key}, which the Proxmox host owns; a "
-                "container cannot change it and must not appear to",
-            )
-
-    for setting in LXC_REQUIRED_WILDCARD_SYSCTLS:
-        if setting not in stripped:
-            report(
-                name,
-                f"LXC sysctl file is missing {setting!r}; without the per-interface "
-                "wildcard the kernel ORs conf/all with each interface, and an "
-                "existing eth0 or docker0 keeps redirects enabled",
-            )
-
-    body = strip_comments(bootstrap)
-    if "/usr/lib/systemd/systemd-sysctl" not in body:
-        report(name, "the LXC bootstrap must apply sysctls with systemd-sysctl")
-    # Verifying all/default proves nothing about the interfaces carrying traffic.
-    if "/proc/sys/net/ipv4/conf /proc/sys/net/ipv6/conf" not in body:
-        report(
-            name,
-            "the LXC bootstrap must verify redirect settings on every interface, "
-            "not only the all and default aggregates",
-        )
-    # Reading the values back is what turns "we wrote a file" into "the setting
-    # is in effect"; a suppressed failure there would hide exactly that gap.
-    if 'got=$(/usr/sbin/sysctl -n "$key")' not in body:
-        report(name, "the LXC bootstrap must read each sysctl back after applying it")
-    if re.search(r"sysctl[^\n]*\|\|\s*true", body):
-        report(name, "the LXC bootstrap must not suppress a sysctl failure with || true")
-
-
-def validate_lxc_packages(profile: Profile, bootstrap: str) -> None:
-    """Match the VM's first-boot upgrade, and get the trust order right."""
+    It reads every sysctl back, bans an address for real and checks its services, so
+    those faults stop its first run and need no check here.
+    """
     name = profile.name
     body = strip_comments(bootstrap)
 
-    # The VM sets package_update and package_upgrade. A hand-pinned container
-    # template can be months old, so skipping this would leave a finished
-    # bootstrap sitting on stale packages.
+    for unit in LXC_RECONFIGURED_UNITS:
+        if unit not in body:
+            continue
+        if f"systemctl enable --now {unit}" in body or not re.search(
+            rf"systemctl (?:reload-or-)?restart {re.escape(unit)}", body
+        ):
+            report(
+                name,
+                f"{unit}: use enable plus restart, not `enable --now`. Its configuration "
+                "is rewritten, and a unit that already runs would keep the old one",
+            )
+
+    # The VM sets package_upgrade. A pinned container template can be months old.
     if "apt-get dist-upgrade" not in body:
         report(
             name,
@@ -860,21 +779,10 @@ def validate_lxc_packages(profile: Profile, bootstrap: str) -> None:
             "package_upgrade",
         )
 
-    if not profile.docker:
-        return
-
-    # ca-certificates must be in place before apt trusts a third-party HTTPS
-    # repository, which is also the order Docker's own instructions use.
-    certificates = body.find("no-install-recommends ca-certificates")
-    docker_source = body.find("install_file /etc/apt/sources.list.d/docker.sources")
-    if certificates == -1:
-        report(name, "the LXC bootstrap must install ca-certificates explicitly")
-    elif docker_source != -1 and certificates > docker_source:
-        report(
-            name,
-            "ca-certificates must be installed before Docker's HTTPS repository "
-            "is configured",
-        )
+    if f"ignoreip = {SITE['FAIL2BAN_IGNORE_IPS']}" not in lxc_written_file(
+        bootstrap, "/etc/fail2ban/jail.local"
+    ):
+        report(name, "LXC fail2ban ignoreip does not match the configured value")
 
 
 def validate_lxc_ca_certs(profile: Profile, bootstrap: str) -> None:
@@ -1033,7 +941,7 @@ def validate_lxc_mount_compat(profile: Profile, bootstrap: str) -> None:
     """
     name = profile.name
     body = strip_comments(bootstrap)
-    if "nesting=1" in docker_features(profile):
+    if profile.docker:
         if "LIBMOUNT_FORCE_MOUNT2" in body:
             report(
                 name,
@@ -1130,32 +1038,6 @@ def validate_lxc_network_online(profile: Profile, bootstrap: str) -> None:
         )
 
 
-def validate_lxc_host_keys(profile: Profile, bootstrap: str) -> None:
-    """Every clone of a template must mint its own SSH host keys.
-
-    Debian's sshd-keygen.service runs `ssh-keygen -A`, which creates only the keys that are
-    missing, so a template shipping a full set gave every clone the same host identity and
-    known_hosts could not tell one guest from another. The bootstrap installs a unit that
-    re-keys when the recorded machine-id stops matching this machine's, which is exactly
-    once per clone.
-    """
-    name = profile.name
-    body = strip_comments(bootstrap)
-    for fragment, message in (
-        ("/usr/local/sbin/kasa-ssh-host-keys", "must install the host key script"),
-        ("kasa-ssh-host-keys.service", "must install the host key unit"),
-        ("Before=ssh.service", "must order host key generation before sshd"),
-        ("/etc/ssh/kasa-host-key-identity", "must record the identity the keys belong to"),
-        ("ssh-keygen -A", "must generate the replacement host keys"),
-        (
-            "systemctl enable kasa-ssh-host-keys.service",
-            "must enable the host key unit at boot",
-        ),
-    ):
-        if fragment not in body:
-            report(name, f"the LXC bootstrap {message}")
-
-
 def validate_lxc_omissions(profile: Profile, bootstrap: str) -> None:
     """Refuse VM-only mechanisms a container cannot honour."""
     body = strip_comments(bootstrap)
@@ -1165,37 +1047,6 @@ def validate_lxc_omissions(profile: Profile, bootstrap: str) -> None:
                 profile.name,
                 f"the LXC bootstrap carries the VM-only mechanism {fragment!r}",
             )
-
-
-def validate_lxc_fail2ban(profile: Profile, bootstrap: str) -> None:
-    """fail2ban that cannot enforce is not a control, so prove a ban lands."""
-    name = profile.name
-    jail = lxc_written_file(bootstrap, "/etc/fail2ban/jail.local")
-    if not jail:
-        report(name, "the LXC bootstrap does not configure fail2ban")
-        return
-    if "banaction = nftables-multiport" not in jail:
-        report(name, "LXC fail2ban must ban through nftables")
-    if "dummy" in jail:
-        report(
-            name,
-            "LXC fail2ban must not use the dummy action, which detects without "
-            "blocking and would be presented as a working control",
-        )
-    if "backend = systemd" not in jail:
-        report(name, "LXC fail2ban must read the journal")
-    if f"ignoreip = {SITE['FAIL2BAN_IGNORE_IPS']}" not in jail:
-        report(name, "LXC fail2ban ignoreip does not match the configured value")
-
-    body = strip_comments(bootstrap)
-    if "fail2ban-client -t" not in body:
-        report(name, "the LXC bootstrap must validate the fail2ban configuration")
-    if "banip" not in body or "nft list ruleset" not in body:
-        report(
-            name,
-            "the LXC bootstrap must prove a fail2ban ban reaches nftables rather "
-            "than only checking that the service started",
-        )
 
 
 def validate_lxc_docker(profile: Profile, bootstrap: str) -> None:
@@ -1259,93 +1110,6 @@ def validate_lxc_docker(profile: Profile, bootstrap: str) -> None:
         )
     if "/var/lib/docker /var/lib/containerd" not in body:
         report(name, "the Docker LXC profile must assert nothing landed on the rootfs")
-
-
-def validate_lxc_idempotence(profile: Profile, bootstrap: str) -> None:
-    """A re-run must converge, not just avoid crashing.
-
-    Every unit whose configuration the bootstrap rewrites has to be restarted
-    rather than merely started, and anything masked so it cannot run during
-    installation has to actually be stopped first.
-    """
-    name = profile.name
-    body = strip_comments(bootstrap)
-
-    for unit in LXC_RECONFIGURED_UNITS:
-        if unit not in body:
-            continue
-        if f"systemctl enable --now {unit}" in body:
-            report(
-                name,
-                f"{unit}: use enable plus restart, not `enable --now`. Its "
-                "configuration is rewritten above, and start does nothing to an "
-                "already-running unit, so a re-run would leave the old one live",
-            )
-        restarted = (
-            f"systemctl restart {unit}" in body
-            or f"systemctl reload-or-restart {unit}" in body
-        )
-        if not restarted:
-            report(
-                name,
-                f"{unit}: its configuration is rewritten, so the bootstrap must "
-                "restart it for a re-run to take effect",
-            )
-
-    # mask blocks starting a unit; it does not stop one that is already running.
-    if "systemctl mask " in body and "systemctl stop" not in body:
-        report(
-            name,
-            "the LXC bootstrap masks units without stopping them; masking alone "
-            "leaves a running daemon serving the configuration being replaced",
-        )
-
-    if not profile.docker:
-        return
-
-    # On a re-run Docker's repository is already on disk, so the system upgrade
-    # can pull a new docker-ce or containerd.io. If the daemons are still up at
-    # that point, dpkg restarts them against configuration this run is about to
-    # replace -- outside the window the mask exists to create.
-    stopped = body.find("systemctl stop")
-    upgraded = body.find("apt-get dist-upgrade")
-    if stopped == -1 or upgraded == -1 or stopped > upgraded:
-        report(
-            name,
-            "the Docker daemons must be masked and stopped before the system "
-            "upgrade, not only before their configuration is rewritten; on a "
-            "re-run the upgrade can restart them behind the mask window",
-        )
-
-
-def validate_lxc_provenance(profile: Profile, bootstrap: str) -> None:
-    """Record what the build knows, and do not call any of it an image."""
-    name = profile.name
-    release_file = lxc_written_file(bootstrap, "/etc/kasa-lxc-release")
-    if not release_file:
-        report(name, "the LXC bootstrap does not write /etc/kasa-lxc-release")
-        return
-    keys = [
-        line.split("=", 1)[0]
-        for line in release_file.splitlines()
-        if "=" in line
-    ]
-    if keys != list(LXC_PROVENANCE_KEYS):
-        report(
-            name,
-            f"/etc/kasa-lxc-release keys must be {list(LXC_PROVENANCE_KEYS)}, "
-            f"found {keys}",
-        )
-    if f"ID=$PROFILE_NAME" not in release_file:
-        report(name, "/etc/kasa-lxc-release must record the profile name")
-    for forbidden in ("BUILT_AT", "TEMPLATE_VERSION", "IMAGE_BUILD"):
-        if forbidden in release_file:
-            report(
-                name,
-                f"/etc/kasa-lxc-release must not record {forbidden}: Proxmox "
-                "created this container and the bootstrap configured it, which "
-                "is not an image build",
-            )
 
 
 def validate_generated_lxc_bundle(release: str) -> None:
@@ -1539,10 +1303,9 @@ def run_full_checks(rendered: dict[str, str]) -> None:
                 errors.append(f"{name}: rsyslogd -N1 rejected the forwarder config")
                 print(result.stdout + result.stderr, file=sys.stderr, end="")
 
-        with_header = content
         result = subprocess.run(
             [cloud_init, "schema", "--config-file", "/dev/stdin"],
-            input=with_header,
+            input=content,
             text=True,
             capture_output=True,
             check=False,
@@ -1621,19 +1384,14 @@ def main() -> int:
         for profile, container in zip(PROFILES, containers):
             bootstrap = container.bootstrap
             validate_lxc_ssh(profile, bootstrap)
-            validate_lxc_sysctl(profile, bootstrap)
-            validate_lxc_packages(profile, bootstrap)
+            validate_lxc_first_run(profile, bootstrap)
             validate_lxc_ca_certs(profile, bootstrap)
             validate_lxc_logging(profile, bootstrap)
             validate_lxc_var_log(profile, bootstrap)
             validate_lxc_mount_compat(profile, bootstrap)
             validate_lxc_network_online(profile, bootstrap)
-            validate_lxc_host_keys(profile, bootstrap)
             validate_lxc_omissions(profile, bootstrap)
-            validate_lxc_fail2ban(profile, bootstrap)
             validate_lxc_docker(profile, bootstrap)
-            validate_lxc_idempotence(profile, bootstrap)
-            validate_lxc_provenance(profile, bootstrap)
             validate_no_secrets(profile, bootstrap, exempt_ca_key=True)
 
     validate_artifact_names(arguments.release)

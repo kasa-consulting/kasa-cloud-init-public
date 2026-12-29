@@ -285,14 +285,10 @@ solve it: these certificates authenticate the operator to the guest, not the
 guest to the operator, so the first connection to a new host still has to accept
 its host key.
 
-What the container profiles do guarantee is that the host key is *this guest's*.
-Debian's `sshd-keygen.service` runs `ssh-keygen -A`, which creates only the keys
-that are missing, so a template that shipped a full set gave every clone the same
-host identity — the private key naming one guest sitting in every sibling built
-from the same template, with `known_hosts` unable to tell them apart. The
-bootstrap installs `kasa-ssh-host-keys.service`, which records the machine-id its
-keys belong to and re-keys before sshd starts whenever that stops matching. A
-clone changes machine-id exactly once, so it re-keys exactly once. Verify a new
+Each container gets its own host keys when it is created. If you turn a
+container into a template yourself, delete `/etc/ssh/ssh_host_*` first: Debian
+creates only the keys that are missing, so every clone would otherwise share the
+template's host identity. Verify a new
 guest's fingerprint out of band — `pct exec` for a container, `qm guest exec` for
 a VM — rather than accepting what the network offers.
 
@@ -496,16 +492,7 @@ Base profiles pass **no** `--features` argument at all. Proxmox already defaults
 every feature to off, so writing `nesting=0` would imply a toggle where there is
 none.
 
-A build with `LXC_DOCKER_FEATURES=keyctl,nesting` also grants `keyctl=1`, which
-lets the daemon use the kernel keyring from inside a user namespace.
-
-A build with `LXC_DOCKER_FEATURES=none` drops `nesting` too: the Docker profiles'
-`pct create` passes no `--features` either. Use it only for a service proved to
-run without them; if the daemon then fails, keep its journal as the evidence for
-adding a feature back.
-
-Whatever the build grants, the create script refuses a container that carries a
-feature the build does not grant.
+The create script refuses a container that carries `keyctl`.
 
 > **`nesting` is a real widening.** Exposing `procfs` and `sysfs` gives
 > processes in the container more of a view of the host than a container without
@@ -702,15 +689,10 @@ pct exec 9101 -- /root/kasa-deb13-lxc-docker-syslog-bootstrap.sh
 There is **no `--replace`**. If the container ID already exists the script stops
 and says so; removing a container stays something you do yourself.
 
-The bootstrap is idempotent and can be re-run, and a re-run converges rather
-than just completing: every service whose configuration it rewrites is
-restarted, so changes actually take effect. On a Docker profile that means a
-re-run bounces the daemon and any running application containers. It is also
-independently usable against any already-created container that matches the
-profile's assumptions
-(unprivileged Debian 13, `/mnt/appdata` mounted, an SSH key on root, and
-the features its `LXC_DOCKER_FEATURES` grants for a Docker profile,
-`nesting=1` by default).
+The bootstrap runs once, on a new container; only that first run is tested. It
+also works on any already-created container that matches the profile's
+assumptions (unprivileged Debian 13, `/mnt/appdata` mounted, an SSH key on root,
+and `nesting=1` for a Docker profile).
 
 It verifies its own work before exiting non-zero on any problem: services
 enabled for reboot, `/var/log` not on tmpfs, admin's key and permissions, and on

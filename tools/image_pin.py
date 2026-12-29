@@ -32,8 +32,6 @@ class ImagePin:
 
 @dataclass(frozen=True)
 class ImagePolicy:
-    version: str
-    codename: str
     build_re: re.Pattern[str]
     name_re: re.Pattern[str]
     host: str
@@ -43,8 +41,6 @@ class ImagePolicy:
 
 POLICIES = {
     ("debian", "13", "trixie"): ImagePolicy(
-        version="13",
-        codename="trixie",
         build_re=re.compile(r"\d{8}-\d{4}"),
         name_re=re.compile(r"debian-13-genericcloud-amd64-(?P<build>\d{8}-\d{4})\.qcow2"),
         host="cloud.debian.org",
@@ -52,8 +48,6 @@ POLICIES = {
         checksum_algorithm="sha512",
     ),
     ("ubuntu", "26.04", "resolute"): ImagePolicy(
-        version="26.04",
-        codename="resolute",
         build_re=re.compile(r"\d{8}(?:\.\d+)?"),
         name_re=re.compile(r"ubuntu-26\.04-server-cloudimg-amd64\.img"),
         host="cloud-images.ubuntu.com",
@@ -88,10 +82,6 @@ def validate_image_pin(document: dict[object, object]) -> ImagePin:
             f"{values['os']} {values['version']} {values['codename']}"
         ) from error
     pin = ImagePin(**values)
-    if pin.version != policy.version or pin.codename != policy.codename:
-        raise ImagePinError(
-            f"{pin.os} image identity must be {policy.version} {policy.codename}"
-        )
     if not policy.build_re.fullmatch(pin.build):
         raise ImagePinError(f"invalid {pin.os} cloud image build: {pin.build!r}")
     name_match = policy.name_re.fullmatch(pin.name)

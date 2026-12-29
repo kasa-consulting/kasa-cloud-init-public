@@ -31,7 +31,6 @@ from render import (
     Image,
     LxcTemplate,
     Profile,
-    docker_features,
     expand_template,
     load_image,
     load_lxc_template,
@@ -247,19 +246,12 @@ def validate_generated_lxc(profile: Profile, artifact: LxcArtifact) -> None:
     if re.search(r"--unprivileged\s+0\b", command):
         fail(f"{name}: container must never be created privileged")
 
-    expected = set(docker_features(profile))
-    if expected:
-        if granted != expected:
+    if profile.docker:
+        if granted != {"nesting=1"}:
             fail(
-                f"{name}: a Docker profile built with LXC_DOCKER_FEATURES="
-                f"{CONFIG['LXC_DOCKER_FEATURES']} must grant exactly "
-                f"{', '.join(sorted(expected))}, found {sorted(granted) or 'nothing'}"
+                f"{name}: a Docker profile must grant exactly nesting=1, "
+                f"found {sorted(granted) or 'nothing'}"
             )
-    elif profile.docker and features:
-        fail(
-            f"{name}: a Docker profile built with LXC_DOCKER_FEATURES=none must "
-            f"pass no --features at all, found {features}"
-        )
     elif features:
         fail(
             f"{name}: a base profile must pass no --features at all; Proxmox "
